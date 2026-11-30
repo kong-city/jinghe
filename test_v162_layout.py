@@ -92,14 +92,19 @@ class TestUnifiedExtractHub(unittest.TestCase):
         self.assertIn('if (name === "home") loadSubList();', self.js)
 
     # ---------- 4. S14 骨架不破 ----------
-    def test_10_nav_seven_entries_intact(self):
-        for p in ("home", "kb", "refine", "revise", "settings", "about"):
+    def test_10_nav_two_entries_five_pages(self):
+        """v2.0.2：左栏导航只剩首页/知识库；页面容器 6 个（关于恢复独立页）。"""
+        for p in ("home", "kb"):
             self.assertIn('data-page="%s"' % p, self.html, "导航缺 %s" % p)
+        for p in ("home", "kb", "refine", "revise", "settings", "about"):
             self.assertIn('id="page-%s"' % p, self.html, "缺页面容器 %s" % p)
 
-    def test_11_nav_four_groups_intact(self):
-        for g in ("source", "refine-flow", "knowledge", "system"):
+    def test_11_nav_two_groups_intact(self):
+        """v2.0.0：左栏只剩获取内容/知识沉淀两组。"""
+        for g in ("source", "knowledge"):
             self.assertIn('data-group="%s"' % g, self.html, "缺导航分组 %s" % g)
+        for g in ("refine-flow", "system"):
+            self.assertNotIn('data-group="%s"' % g, self.html, "分组未移除")
 
     def test_12_page_physical_order_intact(self):
         pages = re.findall(r'id="page-([a-z]+)"', self.html)

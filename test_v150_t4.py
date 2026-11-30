@@ -129,14 +129,13 @@ class TestV150T4(unittest.TestCase):
                       "提取完成后未刷新历史索引")
 
     def test_07_no_new_nav_entry(self) -> None:
-        """6 入口测试契约（v1.8.5 加工页已删）：不新增 data-page。"""
+        """v2.0.0：左栏导航收敛为首页/知识库 2 项；产物中心不得新增入口。"""
         import re
         pages = re.findall(r'data-page="([^"]+)"', self.ui_html)
         self.assertEqual(
             sorted(set(pages)),
-            sorted(["home", "refine", "revise",
-                    "kb", "settings", "about"]),
-            "产物中心不得新增导航入口（6 入口锁死）")
+            sorted(["home", "kb"]),
+            "产物中心不得新增导航入口（v2.0.0 左栏 2 项锁死）")
 
     def test_08_frozen_contract_untouched(self) -> None:
         """不碰冻结 extract.py；不放宽 /api/open 白名单。"""

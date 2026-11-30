@@ -23,7 +23,9 @@ class TestAboutTheme(unittest.TestCase):
         self.js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         self.css = (ROOT / "ui" / "app.css").read_text(encoding="utf-8")
         self.i18n = (ROOT / "ui" / "i18n.js").read_text(encoding="utf-8")
-        self.about = self.html[self.html.index('id="page-about"'):]
+        # v2.0.0：关于页已并入设置页页尾，原 #page-about 容器删除。
+        # 「关于区域」改为设置页尾部（系统信息/版本更新/日志与数据/隐私四卡片）。
+        self.about = self.html[self.html.index('系统信息'):]
 
     def test_01_about_has_no_theme_entry(self):
         """关于页不得再有主题切换控件——设置页是唯一入口。"""

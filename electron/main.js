@@ -199,8 +199,7 @@ const MENU_LABELS = {
     edit: '编辑', undo: '撤销', redo: '重做', cut: '剪切', copy: '复制',
     paste: '粘贴', selectAll: '全选',
     view: '视图', resetZoom: '重置缩放', zoomIn: '放大', zoomOut: '缩小',
-    fullscreen: '全屏',
-    window: '窗口', minimize: '最小化',
+    fullscreen: '全屏', minimize: '最小化',
     help: '帮助', homepage: '项目主页', about: '关于精核',
   },
   en: {
@@ -209,8 +208,7 @@ const MENU_LABELS = {
     edit: 'Edit', undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy',
     paste: 'Paste', selectAll: 'Select All',
     view: 'View', resetZoom: 'Reset Zoom', zoomIn: 'Zoom In', zoomOut: 'Zoom Out',
-    fullscreen: 'Fullscreen',
-    window: 'Window', minimize: 'Minimize',
+    fullscreen: 'Fullscreen', minimize: 'Minimize',
     help: 'Help', homepage: 'Project Home', about: 'About Jinghe',
   },
 };
@@ -218,7 +216,8 @@ const MENU_LABELS = {
 let currentMenuLang = 'zh';
 // v1.7.6：Windows 隐藏标题栏后原生菜单条被 OS 一并拿掉（截图实测），
 // 页面顶栏保留同名按钮，点击时仍弹出下面这套原生菜单——骨架/双语不丢。
-const MENU_TOP_KEYS = Object.freeze(['file', 'edit', 'view', 'window', 'help']);
+// v2.0.3：原「窗口」菜单并入「视图」——最小化归入视图，关闭窗口因「文件」已覆盖而去除。
+const MENU_TOP_KEYS = Object.freeze(['file', 'edit', 'view', 'help']);
 
 function menuLabels(lang) {
   const t = MENU_LABELS[(lang === 'en') ? 'en' : 'zh'];
@@ -259,14 +258,7 @@ function buildAppMenu(lang) {
         { label: t.zoomOut, role: 'zoomOut' },
         { type: 'separator' },
         { label: t.fullscreen, role: 'togglefullscreen' },
-      ],
-    },
-    {
-      label: t.window,
-      role: 'window',
-      submenu: [
         { label: t.minimize, role: 'minimize' },
-        { label: t.close, role: 'close' },
       ],
     },
     {

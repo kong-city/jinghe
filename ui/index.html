@@ -18,7 +18,6 @@
     <button class="shell-menu-btn" type="button" data-menu-key="file">文件</button>
     <button class="shell-menu-btn" type="button" data-menu-key="edit">编辑</button>
     <button class="shell-menu-btn" type="button" data-menu-key="view">视图</button>
-    <button class="shell-menu-btn" type="button" data-menu-key="window">窗口</button>
     <button class="shell-menu-btn" type="button" data-menu-key="help">帮助</button>
   </nav>
 </div>
@@ -31,7 +30,9 @@
     <div class="side-top" aria-hidden="true"></div>
 
     <nav class="nav" aria-label="主导航" data-i18n-aria="主导航">
-      <!-- S14：导航按「用户任务流」归组，7 个入口本身不变（测试契约锁定 data-page）-->
+      <!-- v2.0.0 导航重构（用户裁决）：左栏仅保留首页、知识库两个数据入口。
+           精读 / 修订 / 设置迁入页眉「功能」菜单；关于页内容并入设置页。
+           测试契约锁定 data-page 数量为 2（home / kb）。 -->
       <div class="nav-group" data-group="source">
         <span class="nav-group-title" data-i18n="group.source">获取内容</span>
       <button class="nav-item active" type="button" data-page="home" title="首页" data-i18n-title="nav.home">
@@ -40,28 +41,9 @@
         </svg>
         <span class="nav-label" data-i18n="nav.home">首页</span>
       </button>
-      <!-- v1.8.5：加工导航项与加工页已删除（用户裁决：功能已并入首页与精读/修订，入口多余）。
-           加工流水线概念保留在首页流程条②与精读/修订页，不再是独立入口。 -->
-      </div>
-      <div class="nav-group" data-group="refine-flow">
-        <span class="nav-group-title" data-i18n="group.refine-flow">加工流水线</span>
-      <!-- S7d：精读 / 修订入口（提纯核心 / 补写修改，本机可插拔后端） -->
-      <button class="nav-item" type="button" data-page="refine" title="精读" data-i18n-title="nav.refine">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3.2l2.5 5.2 5.7.8-4.1 4 1 5.7-5.1-2.7-5.1 2.7 1-5.7-4.1-4 5.7-.8z"/>
-        </svg>
-        <span class="nav-label" data-i18n="nav.refine">精读</span>
-      </button>
-      <button class="nav-item" type="button" data-page="revise" title="修订" data-i18n-title="nav.revise">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 20h4L20 8l-4-4L4 16v4z"/><path d="M14 6l4 4"/>
-        </svg>
-        <span class="nav-label" data-i18n="nav.revise">修订</span>
-      </button>
       </div>
       <div class="nav-group" data-group="knowledge">
         <span class="nav-group-title" data-i18n="group.knowledge">知识沉淀</span>
-      <!-- v1.1.0：知识库页——S9 后端端点已实现，此前首页按钮仍是「规划中」占位 -->
       <button class="nav-item" type="button" data-page="kb" title="知识库" data-i18n-title="nav.kb">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M4 5.5C4 4.7 4.7 4 5.5 4H10a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H5.5A1.5 1.5 0 0 1 4 16.5z"/>
@@ -80,24 +62,6 @@
         </button>
         <div class="side-kb-list" id="sideKbList" hidden></div>
       </div>
-      </div>
-      <div class="nav-group" data-group="system">
-        <span class="nav-group-title" data-i18n="group.system">系统</span>
-      <button class="nav-item" type="button" data-page="settings" title="设置" data-i18n-title="nav.settings">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="3.2"/>
-          <path d="M12 2.8v2.3M12 18.9v2.3M21.2 12h-2.3M5.1 12H2.8M18.5 5.5l-1.6 1.6M7.1 16.9l-1.6 1.6M18.5 18.5l-1.6-1.6M7.1 7.1L5.5 5.5"/>
-        </svg>
-        <span class="nav-label" data-i18n="nav.settings">设置</span>
-      </button>
-      <button class="nav-item" type="button" data-page="about" title="关于" data-i18n-title="nav.about">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="8.6"/>
-          <path d="M12 11.2v5.1"/>
-          <circle cx="12" cy="7.9" r="0.95" fill="currentColor" stroke="none"/>
-        </svg>
-        <span class="nav-label" data-i18n="nav.about">关于</span>
-      </button>
       </div>
     </nav>
 
@@ -126,6 +90,19 @@
            v1.8.7：紧邻其右新增深浅主题切换按钮，沿用同一套按钮样式与交互模式：
            中英显示当前语言（中/EN），深浅显示当前主题（中文 浅/深，英文 L/D），单击即切换。 -->
       <div class="header-tags">
+        <!-- v2.0.0：页眉「功能」下拉——收纳从左栏移出的精读 / 修订 / 设置。
+             data-goto 复用既有跨页跳转绑定（app.js 里 [data-goto] 的统一监听）。 -->
+        <div class="header-menu" id="headerMenu">
+          <button class="header-tag" id="btnHeaderMenu" type="button"
+                  title="功能" data-i18n-title="功能"
+                  aria-label="功能" data-i18n-aria="功能"
+                  aria-haspopup="true" aria-expanded="false">功能</button>
+          <div class="header-menu-pop" id="headerMenuPop" hidden>
+            <button type="button" data-goto="refine"><span data-i18n="nav.refine">精读</span></button>
+            <button type="button" data-goto="revise"><span data-i18n="nav.revise">修订</span></button>
+            <button type="button" data-goto="settings"><span data-i18n="nav.settings">设置</span></button>
+          </div>
+        </div>
         <button class="header-tag" id="headerTag" type="button"
                 title="切换界面语言" data-i18n-title="切换界面语言"
                 aria-label="切换界面语言" data-i18n-aria="切换界面语言">中</button>
@@ -776,12 +753,12 @@
 
     </section>
 
-    <!-- ==================== 关于 ==================== -->
+    <!-- ==================== v2.0.2：关于恢复为独立页面容器（整页展示） ====================
+         用户裁决：「帮助 → 关于精核」打开后要与「功能 → 设置」一样是整页，不再用弹窗。
+         四张卡片原样保留，入口在原生帮助菜单，左栏不放（保持首页/知识库两项）。 -->
     <section class="page" id="page-about" hidden>
-      <!-- v0.4.9：版本更新卡片按交互专家建议收敛为「检查更新 / 当前版本」两格——
-           「最新版本」信息格取消，最新版本只通过检查结果反馈给出。
-           点击检查更新：有新版本直接进入更新流程，无新版本弹 3 秒自动消失的轻提示；
-           下载与替换过程有进度条，说明文字与仓库链接仍一律不显示。 -->
+      <!-- v0.4.9：版本更新卡片收敛为「检查更新 / 当前版本」两格；点击检查更新：
+           有新版本直接进入更新流程，无新版本弹 3 秒自动消失的轻提示。 -->
       <section class="card">
         <div class="card-title" data-i18n="系统信息">系统信息</div>
         <div class="card-sub" data-i18n="运行环境的当前状态。">运行环境的当前状态。</div>
@@ -792,10 +769,6 @@
           <div class="about-item"><span data-i18n="界面形态">界面形态</span><b data-i18n="Edge 应用窗口（本地服务 + 零第三方依赖）">Edge 应用窗口（本地服务 + 零第三方依赖）</b></div>
         </div>
       </section>
-
-      <!-- v1.7.4：主题入口收敛为设置页唯一一处（用户裁决）。
-           v1.7.2 曾在此处加快捷开关，与设置页重复且切换按钮文案易混淆，已移除；
-           主题状态仍由设置页 setThemeLight/Dark 单一入口驱动，持久化链路不变。 -->
 
       <section class="card">
         <div class="card-title" data-i18n="版本更新">版本更新</div>

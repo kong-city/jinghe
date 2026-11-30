@@ -96,6 +96,8 @@
     pageSub: $("pageSub"),
     headerTag: $("headerTag"),
     themeTag: $("themeTag"),
+    btnHeaderMenu: $("btnHeaderMenu"),
+    headerMenuPop: $("headerMenuPop"),
     pages: {
       home: $("page-home"),
       kb: $("page-kb"),
@@ -283,7 +285,7 @@
   function syncShellMenu(payload) {
     var nav = document.getElementById("shellMenu");
     if (!nav) return;
-    var keys = ["file", "edit", "view", "window", "help"];
+    var keys = ["file", "edit", "view", "help"];
     var labels = (payload && payload.labels) || payload || [];
     var buttons = nav.querySelectorAll("[data-menu-key]");
     for (var i = 0; i < buttons.length; i += 1) {
@@ -517,7 +519,8 @@
     refine: { title: "② 加工 · 提纯核心", sub: "加工流程第 1 步：对 md 提取核心知识点，默认抽取式（原文原句、可逐字回溯）" },
     revise: { title: "② 加工 · 改写补充", sub: "加工流程第 2 步：术语归一 / 合并去重 / 改写补充，变更以颜色标记区分" },
     settings: { title: "系统 · 设置", sub: "提纯方式与迭代轮数、组件、路径——只保存在本机，改动即时生效" },
-    about: { title: "系统 · 关于", sub: "版本、路线与隐私说明" }
+    // v2.0.2：关于恢复为独立页面（整页展示），入口在「帮助 → 关于精核」菜单。
+    about: { title: "系统 · 关于", sub: "版本、系统信息、更新与隐私说明" }
   };
 
   // S14 步骤条映射函数已移除（用户 2026-11-23 裁决：删除全局步骤条）。
@@ -605,6 +608,7 @@
     if (el.pageSub) el.pageSub.textContent = tr("page." + name + ".sub");
     // v1.7.1：首页流程指引条同步当前阶段。
     syncStrip(name);
+    // v2.0.2：关于恢复为独立页面（整页展示）——进入时刷新系统信息/版本/日志。
     if (name === "settings") { loadSettingsIntoForm(); loadBackendForm(); loadComponents(); }
     if (name === "about") loadAbout();
     if (name === "refine" || name === "revise") refreshRefineCap();
@@ -1876,7 +1880,8 @@
 
   /* ------------------------------ v1.7.0 命令面板 ------------------------------ */
   // Ctrl+K 全局命令面板：页面跳转 + 高频动作，键盘可达、中英双语。
-  // 命令注册表只引用已有函数，不改变任何页面结构（v1.8.5 起 data-page 数量为 6）。
+  // 命令注册表只引用已有函数，不改变任何页面结构（v2.0.0 起 data-page 数量为 2：
+  // 左栏仅首页/知识库；精读/修订/设置经页眉功能菜单进入；关于已并入设置页）。
   var cmdOpen = false;
   var cmdActive = 0;
   var cmdVisible = [];
@@ -1886,6 +1891,7 @@
     { id: "page.revise",   group: "页面",  label: "nav.revise",   hint: "跳转",  kw: "revise xiuding 修订",     run: function () { activatePage("revise"); } },
     { id: "page.kb",       group: "页面",  label: "nav.kb",       hint: "跳转",  kw: "kb knowledge zhishiku 知识库", run: function () { activatePage("kb"); } },
     { id: "page.settings", group: "页面",  label: "nav.settings", hint: "跳转",  kw: "settings shezhi 设置",    run: function () { activatePage("settings"); } },
+    // v2.0.0：关于不再有独立页面，命令保留但落到设置页（关于卡片在那里）。
     { id: "page.about",    group: "页面",  label: "nav.about",    hint: "跳转",  kw: "about guanyu 关于",       run: function () { activatePage("about"); } },
     { id: "act.run",       group: "动作", label: "开始提取",    hint: "快捷键 Ctrl+Enter", kw: "run extract tiqu 开始提取 提取", run: function () { if (!running && !previewing) doRun(); else showNotice(tr("任务运行中，请稍后")); } },
     { id: "act.preview",   group: "动作", label: "仅预览分流", hint: "立即执行", kw: "preview yulan 预览分流", run: function () { if (!running && !previewing) doPreview(); } },
@@ -4138,7 +4144,8 @@
     el.outPath.addEventListener("input", rememberPaths);
     el.outPath.addEventListener("change", refreshMergedButton);
 
-    // 原生菜单「关于精核」通知：跳到应用内关于页，而非 Electron 原生面板。
+    // 原生菜单「帮助 → 关于精核」通知：切到应用内关于页（v2.0.2 整页展示），
+    // 与「功能 → 设置」走同一套 activatePage，不再是弹窗或 Electron 原生面板。
     if (window.desktopMenu && typeof window.desktopMenu.onNavigate === "function") {
       window.desktopMenu.onNavigate(function (page) {
         if (page) activatePage(page);
@@ -4169,8 +4176,34 @@
         if (opening) loadSideKbTree();
       });
     }
+    // v2.0.0：页眉「功能」下拉开合。菜单项本身用 data-goto，走下面统一的
+    // 跨页跳转绑定，无需重复接线；点击后收起菜单。点击外部 / Esc 也收起。
+    if (el.btnHeaderMenu && el.headerMenuPop) {
+      el.btnHeaderMenu.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var opening = el.headerMenuPop.hidden;
+        el.headerMenuPop.hidden = !opening;
+        el.btnHeaderMenu.setAttribute("aria-expanded", opening ? "true" : "false");
+      });
+      var menuItems = el.headerMenuPop.querySelectorAll("[data-goto]");
+      for (var mi = 0; mi < menuItems.length; mi += 1) {
+        menuItems[mi].addEventListener("click", function () {
+          el.headerMenuPop.hidden = true;
+          el.btnHeaderMenu.setAttribute("aria-expanded", "false");
+        });
+      }
+      document.addEventListener("click", function (e) {
+        if (el.headerMenuPop.hidden) return;
+        if (!el.headerMenuPop.contains(e.target) && e.target !== el.btnHeaderMenu) {
+          el.headerMenuPop.hidden = true;
+          el.btnHeaderMenu.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
+
     // S14：流程指引卡片的跨页跳转
     // v1.7.1：首页流程指引条也走这套机制（data-goto），新增元素自动被覆盖。
+    // v2.0.0：页眉功能菜单项（精读/修订/设置）同样复用此绑定。
     var gotoBtns = document.querySelectorAll("[data-goto]");
     for (var gi = 0; gi < gotoBtns.length; gi += 1) {
       gotoBtns[gi].addEventListener("click", function () {

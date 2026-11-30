@@ -51,8 +51,11 @@ class TestTitlebarTheme(unittest.TestCase):
         self.assertIn("ipcMain.handle('menu:open'", self.main)
         self.assertIn("submenu.popup({ window: mainWindow })", self.main)
         self.assertIn('id="shellMenu"', self.html)
-        for key in ("file", "edit", "view", "window", "help"):
+        # v2.0.3：原「窗口」并入「视图」，顶层菜单从 5 项减为 4 项。
+        for key in ("file", "edit", "view", "help"):
             self.assertIn('data-menu-key="%s"' % key, self.html)
+        self.assertNotIn('data-menu-key="window"', self.html,
+                         "窗口菜单应并入视图，页面入口不得再出现")
 
     def test_04_dom_title_text_and_drag_region(self):
         self.assertIn('id="shellTitlebar"', self.html)

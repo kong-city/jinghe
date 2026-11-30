@@ -63,11 +63,11 @@ contextBridge.exposeInMainWorld('desktopMenu', Object.freeze({
   },
   onNavigate: function (cb) { return subscribe(MENU_CHANNELS.navigate, cb); },
 
-  // v1.7.6：标题栏上的菜单按钮只认五个白名单 key，主进程按同一模板弹出原生菜单。
+  // v2.0.3：标题栏菜单白名单四个 key（原 window 并入 view），主进程按同一模板弹出原生菜单。
   getLabels: function () { return ipcRenderer.invoke(MENU_CHANNELS.labels); },
   onLabelsChanged: function (cb) { return subscribe(MENU_CHANNELS.labelsChanged, cb); },
   open: function (key) {
-    var allowed = ['file', 'edit', 'view', 'window', 'help'];
+    var allowed = ['file', 'edit', 'view', 'help'];
     return ipcRenderer.invoke(MENU_CHANNELS.open,
       allowed.indexOf(key) >= 0 ? key : 'file');
   },

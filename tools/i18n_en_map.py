@@ -371,4 +371,8 @@ EN = {
     "切换界面语言": "Switch interface language",
     # v1.8.7：页头右上角深浅主题切换按钮的悬浮提示
     "切换界面主题": "Switch interface theme",
+    # v2.0.0：页眉「功能」下拉菜单（收纳精读/修订/设置）
+    "功能": "Features",
+    # v2.0.2：「帮助 → 关于精核」整页入口的 aria 标签
+    "关于精核": "About Jinghe",
 }

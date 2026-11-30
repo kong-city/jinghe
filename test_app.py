@@ -1241,16 +1241,18 @@ class AppContractTest(unittest.TestCase):
         js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         css = (ROOT / "ui" / "app.css").read_text(encoding="utf-8")
 
-        # ① 左侧导航栏结构：首页 / 设置 / 关于三个入口
+        # ① 左侧导航栏结构：v2.0.0 只留首页 / 知识库两个入口
+        #    设置/精读/修订移入页眉功能菜单；关于并入设置页
         # 折叠交互 2026-11-23 改为双击导航项，横杠按钮已取消
         self.assertIn('class="sidebar"', html, "index.html 缺少左侧导航栏")
         self.assertNotIn('id="btnToggleNav"', html, "横杠折叠按钮应已取消")
         self.assertIn('dblclick', js, "导航项应绑定双击折叠")
-        for page in ("home", "settings", "about"):
+        for page in ("home", "kb"):
             self.assertIn('data-page="%s"' % page, html,
                           "导航栏缺少 %s 入口" % page)
             self.assertIn('id="page-%s"' % page, html,
                           "缺少 %s 页面容器" % page)
+        self.assertIn('id="headerMenuPop"', html, "缺页眉功能菜单")
 
         # ② 图标是导航的主要线索：折叠后只剩图标，文字标签隐藏
         self.assertIn("nav-collapsed", css, "样式里没有折叠态定义")
@@ -4011,15 +4013,16 @@ class AppContractTest(unittest.TestCase):
         css = (ROOT / "ui" / "app.css").read_text(encoding="utf-8")
         app_src = (ROOT / "app.py").read_text(encoding="utf-8")
 
-        # ① 导航两项 + 页面容器
+        # ① v2.0.0：精读/修订入口移入页眉功能菜单，页面容器与映射保留
         for page in ("refine", "revise"):
-            self.assertIn('data-page="%s"' % page, html, "导航缺少 %s" % page)
+            self.assertIn('data-goto="%s"' % page, html, "页眉功能菜单缺少 %s" % page)
             self.assertIn('id="page-%s"' % page, html, "缺页面容器 %s" % page)
             self.assertIn("%s: $(" % page, js, "pages 映射缺 %s" % page)
             self.assertIn("%s: { title:" % page, js, "PAGE_META 缺 %s" % page)
-        # 既有三项仍在（不破坏 test_06 守护的导航结构）
-        for page in ("home", "settings", "about"):
+        # 左栏两项仍在；设置入口移入页眉菜单
+        for page in ("home", "kb"):
             self.assertIn('data-page="%s"' % page, html)
+        self.assertIn('data-goto="settings"', html)
 
         # ② 后端配置表单：类型/端点/key/model + 脱敏提示 + key 用 password
         for fid in ("beKind", "beEndpoint", "beApiKey", "beModel"):
@@ -4721,10 +4724,12 @@ class AppContractTest(unittest.TestCase):
         self.assertNotIn("btnToggleNav", top, "顶部横杠折叠按钮应已取消")
         js8 = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         self.assertIn('addEventListener("dblclick"', js8, "导航项应绑定双击折叠")
-        refine_btn = html[html.index('data-page="refine"'):
-                          html.index('data-page="revise"')]
-        self.assertNotIn("M4 5.5h11", refine_btn, "精读图标仍是旧列表箭头")
-        self.assertIn("M12 3.2l2.5 5.2", refine_btn, "精读图标未换成星形")
+        # v2.0.0：精读入口移入页眉功能菜单（data-goto），页面容器仍保留
+        menu = html[html.index('id="headerMenuPop"'):
+                    html.index('id="headerTag"')]
+        self.assertIn('data-goto="refine"', menu, "页眉功能菜单缺精读入口")
+        self.assertIn('data-goto="revise"', menu, "页眉功能菜单缺修订入口")
+        self.assertIn('data-goto="settings"', menu, "页眉功能菜单缺设置入口")
 
     # ------------------------------------------------------------------ #
     # 57) S8 收口：LLM 真推理接入（Local/Cloud chat，密钥脱敏，端到端精读）
@@ -5468,14 +5473,17 @@ class AppContractTest(unittest.TestCase):
         js = (ROOT / "ui" / "app.js").read_text(encoding="utf-8")
         app_src = (ROOT / "app.py").read_text(encoding="utf-8")
 
-        # ① 六个导航项 + 页面容器齐全（v1.8.5 加工页已删）
-        expected = ("home", "kb", "refine", "revise", "settings", "about")
-        for name in expected:
+        # ① v2.0.0：左栏两个导航项；五个页面容器；三项走页眉功能菜单
+        for name in ("home", "kb"):
             self.assertIn('data-page="%s"' % name, html,
                           "导航栏缺少 %s 入口" % name)
+        for name in ("home", "kb", "refine", "revise", "settings"):
             self.assertIn('id="page-%s"' % name, html, "缺少页面容器 %s" % name)
             self.assertIn("%s: $(" % name, js, "el.pages 映射缺 %s" % name)
             self.assertIn("%s: { title:" % name, js, "PAGE_META 缺 %s" % name)
+        for name in ("refine", "revise", "settings"):
+            self.assertIn('data-goto="%s"' % name, html,
+                          "页眉功能菜单缺少 %s 入口" % name)
 
         # ② 首页：v1.6.2 统一提取台——四类来源平级，提取入口全在首页
         home = html[html.index('id="page-home"'):html.index('id="page-kb"')]
@@ -5543,9 +5551,10 @@ class AppContractTest(unittest.TestCase):
         self.assertIn("user_override", policy, "patch 制裁决未写入版本策略")
         self.assertIn("1.0.0 -> 1.0.1", json.dumps(policy, ensure_ascii=False))
 
-        # ② 设置页「日志与数据」移除，设置文件入口并入关于页、与日志同格式
-        settings_page = html[html.index('id="page-settings"'):html.index('id="page-about"')]
-        self.assertNotIn("日志与数据", settings_page, "设置页仍有日志与数据卡片")
+        # ② v2.0.2：关于恢复为独立 #page-about 容器（整页展示，入口在帮助菜单）；
+        #    旧的 btnOpenSettingsFile 不再出现。
+        settings_page = html[html.index('id="page-settings"'):
+                             html.index('id="page-about"')]
         self.assertNotIn("btnOpenSettingsFile", settings_page)
         about_page = html[html.index('id="page-about"'):]
         self.assertIn('<div class="card-title">日志与数据</div>', about_page)
@@ -5591,10 +5600,11 @@ class AppContractTest(unittest.TestCase):
         self.assertNotIn(".statusbar {", css)
         self.assertNotIn("statusbar", js)
 
-        # ② 关于页描述补 settings.json，且为单段不换行结构
-        about = html[html.index('id="page-about"'):]
-        # 精确切出「日志与数据」卡片的那一段 card-sub
-        ci = about.index("日志与数据")
+        # ② 关于卡片（已并入设置页）描述补 settings.json，且为单段不换行结构
+        about = html[html.index('id="page-settings"'):]
+        # 精确切出「日志与数据」卡片的那一段 card-sub（用 card-title 定位，
+        # 避开 v2.0.0 迁移注释里同名的纯文本）
+        ci = about.index('<div class="card-title">日志与数据</div>')
         sub_start = about.index('<div class="card-sub">', ci)
         sub_end = about.index("</div>", sub_start)
         card_sub = about[sub_start:sub_end]
@@ -5615,14 +5625,17 @@ class AppContractTest(unittest.TestCase):
         self.assertIn("postMessage", js)
         self.assertIn(".sync-toggle", css)
 
-        # ④ 导航顺序：知识库在设置之上
+        # ④ v2.0.0 导航结构：左栏首页在前、知识库在后；
+        #    精读/修订/设置移到页眉功能菜单（data-goto），关于已并入设置。
         def nav_pos(name):
             return html.index('data-page="%s"' % name)
-        self.assertLess(nav_pos("revise"), nav_pos("kb"),
-                        "知识库应在修订之后")
-        self.assertLess(nav_pos("kb"), nav_pos("settings"),
-                        "知识库应在设置上面")
-        self.assertLess(nav_pos("settings"), nav_pos("about"))
+        self.assertLess(nav_pos("home"), nav_pos("kb"),
+                        "左栏首页应在知识库之上")
+        menu = html[html.index('id="headerMenuPop"'):html.index('id="headerTag"')]
+        self.assertLess(menu.index('data-goto="refine"'),
+                        menu.index('data-goto="revise"'), "功能菜单精读应在修订之前")
+        self.assertLess(menu.index('data-goto="revise"'),
+                        menu.index('data-goto="settings"'), "功能菜单修订应在设置之前")
 
         # ⑤ 组件长文案已清除
         self.assertNotIn("下列组件用于音视频转写与链接下载", html)
@@ -5640,8 +5653,8 @@ class AppContractTest(unittest.TestCase):
         policy = json.loads((ROOT / "version-policy.json").read_text(encoding="utf-8"))
 
         # ① 描述明确含 settings.json 字样，且在日志描述之后（同一句）
-        about = html[html.index('id="page-about"'):]
-        ci = about.index("日志与数据")
+        about = html[html.index('id="page-settings"'):]
+        ci = about.index('<div class="card-title">日志与数据</div>')
         sub_start = about.index('<div class="card-sub">', ci)
         sub_end = about.index("</div>", sub_start)
         card_sub = about[sub_start:sub_end]

@@ -363,6 +363,42 @@ button, input { font-family: inherit; }
 .header-tag:hover { background: #D8E7F6; border-color: #9CC4E8; }
 .header-tag:focus-visible { outline: 2px solid #185FA5; outline-offset: 2px; }
 
+/* v2.0.0：页眉「功能」下拉菜单——收纳从左栏移出的精读 / 修订 / 设置。
+   按钮沿用 .header-tag 视觉；弹出层绝对定位于按钮下方，不占据页眉布局高度。 */
+.header-menu { position: relative; }
+.header-menu-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 132px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .14);
+}
+.header-menu-pop[hidden] { display: none; }
+.header-menu-pop button {
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--c-text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 7px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.header-menu-pop button:hover { background: #EAF1F8; color: #185FA5; }
+.header-menu-pop button:focus-visible { outline: 2px solid #185FA5; outline-offset: -2px; }
+html[data-theme="dark"] .header-menu-pop { background: #22262B; }
+html[data-theme="dark"] .header-menu-pop button { color: var(--c-muted); }
+html[data-theme="dark"] .header-menu-pop button:hover { background: #2B3036; color: #5AC8C8; }
+
 /* ---------- 卡片网格 ----------
    v0.3.8：输入 / 输出由左右并排改为上下堆叠（左列），
    「已识别」清单移到原来输出所在的右列，跨两行放置。 */

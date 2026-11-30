@@ -39,22 +39,27 @@ class TestV164I18n(unittest.TestCase):
 
     # ---- 一、HTML 标记 ----
     def test_01_nav_labels_have_i18n_markers(self):
-        for page in ("home", "refine", "revise", "kb", "settings", "about"):
+        """v2.0.0：左栏只剩首页/知识库带导航标记；
+        精读/修订/设置在页眉功能菜单里以 data-i18n（非 title）标记。"""
+        for page in ("home", "kb"):
             self.assertIn(
                 'data-i18n="nav.%s"' % page, HTML,
                 "导航 %s 缺 data-i18n 标记" % page)
             self.assertIn(
                 'data-i18n-title="nav.%s"' % page, HTML,
                 "导航 %s 缺 title 标记" % page)
+        for page in ("refine", "revise", "settings"):
+            self.assertIn('data-i18n="nav.%s"' % page, HTML,
+                          "页眉功能菜单缺 %s 的 i18n 标记" % page)
 
     def test_02_group_titles_have_i18n_markers(self):
-        for key in ("source", "refine-flow", "knowledge", "system"):
+        for key in ("source", "knowledge"):
             self.assertIn('data-i18n="group.%s"' % key, HTML,
                           "分组标题 %s 缺标记" % key)
 
     def test_03_nav_labels_still_chinese_by_default(self):
         """默认必须是中文——用户要求的第一步就是「翻译中文」。"""
-        for label in ("首页", "精读", "修订", "知识库", "设置", "关于"):
+        for label in ("首页", "知识库", "精读", "修订", "设置"):
             self.assertIn('data-i18n="nav.', HTML)
             self.assertIn(">%s</span>" % label, HTML,
                           "默认文案缺中文 %s" % label)
@@ -120,7 +125,7 @@ class TestV164I18n(unittest.TestCase):
     # ---- 五、回归护栏 ----
     def test_14_function_attrs_untouched(self):
         """翻译不能动 data-page / data-extract-tab 等功能属性。"""
-        self.assertEqual(HTML.count('data-page="'), 6, "导航入口数被改动（v1.8.5 加工页已删）")
+        self.assertEqual(HTML.count('data-page="'), 2, "导航入口数被改动（v2.0.0 左栏 2 项）")
         for tab in ("file", "audio", "video", "sub"):
             self.assertIn('data-extract-tab="%s"' % tab, HTML)
             self.assertNotIn('data-i18n="%s"' % tab, HTML)
@@ -128,7 +133,8 @@ class TestV164I18n(unittest.TestCase):
     def test_15_full_page_translation_coverage(self):
         """v1.6.6：正文已全量接入 i18n；中文文本节点必须带标记。"""
         # 1) 导航语义 key 仍在（页头由 JS 动态注入，不落在 HTML 上）
-        for key in ("nav.home", "group.source", "nav.about"):
+        #    v2.0.0：nav.about 不在 DOM（关于已并入设置），改用功能菜单的 nav.refine
+        for key in ("nav.home", "group.source", "nav.refine"):
             self.assertIn('data-i18n="%s"' % key, HTML)
         # 2) 正文标记数量应远超第一步的导航+分组（>=150）
         ids = re.findall(r'data-i18n="([^"]+)"', HTML)
@@ -314,8 +320,8 @@ class UiExperienceV170Test(unittest.TestCase):
         self.assertIn("function cmdMove", js, "缺键盘上下导航")
         self.assertIn("function cmdExecuteActive", js, "缺执行入口")
         self.assertIn(".cmd-overlay", css, "缺命令面板样式")
-        # 命令面板不能加 data-page（否则破坏 7 个导航入口的测试契约）
-        self.assertEqual(html.count('data-page="'), 6, "命令面板误加了 data-page（应为 6 页）")
+        # 命令面板不能加 data-page（v2.0.0 左栏 2 个导航入口）
+        self.assertEqual(html.count('data-page="'), 2, "命令面板误加了 data-page（应为 2 项）")
 
     def test_05_result_front_loading(self):
         """提取成功后按钮下方直接给摘要，不必滚到结果 tab。"""
@@ -466,12 +472,13 @@ class LayoutRestructureV171Test(unittest.TestCase):
         self.assertIn('id="historyList"', self.html, "历史批次列表丢失")
 
     def test_08_nav_contract_unchanged(self):
-        """本轮是纯布局改造：不新增/删除导航入口，不新增 API。"""
+        """v2.0.0 导航重构后：左栏 2 入口；精读/修订/设置走页眉功能菜单。"""
         import re
         pages = re.findall(r'data-page="([^"]+)"', self.html)
-        self.assertEqual(len(pages), 6, "导航入口数变了：%s" % pages)
-        for p in ("home", "kb", "refine", "revise", "settings", "about"):
-            self.assertIn(p, pages, "导航缺 %s" % p)
+        self.assertEqual(pages, ["home", "kb"], "左栏导航入口变了：%s" % pages)
+        gotos = re.findall(r'data-goto="([^"]+)"', self.html)
+        for p in ("refine", "revise", "settings"):
+            self.assertIn(p, gotos, "页眉功能菜单缺 %s" % p)
         # 不引入新的 API 路径
         for api in ("/api/layout", "/api/sidebar", "/api/workspace"):
             self.assertNotIn(api, self.js, "不应新增后端接口 %s" % api)

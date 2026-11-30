@@ -21,12 +21,14 @@ class TestUILayout(unittest.TestCase):
         self.css = (ROOT / "ui" / "app.css").read_text(encoding="utf-8")
 
     # ---------- 旧契约不破 ---------- #
-    def test_01_six_pages_intact(self):
-        """v1.8.5：加工页已删（用户裁决），7 页骨架收敛为 6 页；其余不破。"""
+    def test_01_five_pages_two_nav_entries(self):
+        """v2.0.2：左栏只留首页/知识库两个导航入口；页面容器 6 个
+        （关于恢复为独立页、整页展示，入口在帮助菜单）；精读/修订/设置走页眉功能菜单。"""
+        navs = re.findall(r'data-page="([a-z]+)"', self.html)
+        self.assertEqual(navs, ["home", "kb"], "左栏导航应只剩首页/知识库")
         pages = ("home", "kb", "refine", "revise", "settings", "about")
         positions = []
         for p in pages:
-            self.assertIn('data-page="%s"' % p, self.html, "导航缺 %s" % p)
             pos = self.html.find('id="page-%s"' % p)
             self.assertGreater(pos, -1, "缺页面容器 %s" % p)
             positions.append(pos)
@@ -61,12 +63,15 @@ class TestUILayout(unittest.TestCase):
         self.assertNotIn("subUrl", kb, "订阅表单已迁至首页统一提取台")
 
     # ---------- 新布局 ---------- #
-    def test_03_nav_grouped_into_four(self):
+    def test_03_nav_grouped_into_two(self):
+        """v2.0.0：左栏只剩「获取内容 / 知识沉淀」两个分组。"""
         self.assertIn('class="nav-group"', self.html)
-        self.assertGreaterEqual(self.html.count('class="nav-group"'), 4)
-        for g in ("source", "refine-flow", "knowledge", "system"):
+        self.assertEqual(self.html.count('class="nav-group"'), 2)
+        for g in ("source", "knowledge"):
             self.assertIn('data-group="%s"' % g, self.html, "缺导航分组 %s" % g)
-            self.assertIn('class="nav-group-title"', self.html)
+        for g in ("refine-flow", "system"):
+            self.assertNotIn('data-group="%s"' % g, self.html, "系统/加工分组未移除")
+        self.assertIn('class="nav-group-title"', self.html)
         self.assertIn(".nav-group-title", self.css)
         self.assertIn(".app.nav-collapsed .nav-group-title", self.css)
 
@@ -152,13 +157,19 @@ class TestUILayout(unittest.TestCase):
         self.assertIn("min-height: 0", result_block, "概览空栏 min-height 未减免")
         self.assertNotIn("height: 340px", self.css, "矮屏仍固定 340px 空栏高")
 
-    def test_11_process_page_deleted_six_page_contract(self):
-        """v1.8.5 用户裁决：左侧「加工」导航与加工页整体删除，骨架收敛为 6 页。"""
+    def test_11_five_pages_two_nav_contract(self):
+        """v2.0.2：页面容器 6 个（about 恢复独立页，整页展示）；左栏导航 2 个；
+        refine/revise/settings 走页眉功能菜单的 data-goto，about 走帮助菜单。"""
         pages = re.findall(r'id="page-([a-z]+)"', self.html)
         self.assertEqual(pages, ["home", "kb", "refine", "revise", "settings", "about"],
-                         "页面物理顺序/页数不对（加工页应已删除）")
+                         "页面物理顺序/页数不对")
         navs = re.findall(r'data-page="([a-z]+)"', self.html)
-        self.assertEqual(sorted(navs), sorted(pages), "导航项与页面容器不一致")
+        self.assertEqual(navs, ["home", "kb"], "左栏导航项应为首页/知识库")
+        # 页眉功能菜单用 data-goto 提供精读/修订/设置入口
+        gotos = re.findall(r'data-goto="([a-z]+)"', self.html)
+        for p in ("refine", "revise", "settings"):
+            self.assertIn(p, gotos, "页眉功能菜单缺 %s 入口" % p)
+        self.assertIn('id="headerMenuPop"', self.html, "缺页眉功能菜单容器")
         # 加工页相关 JS/CSS/i18n 引用一并清干净
         for sym in ('process: $("page-process")', 'process: { title:',
                     'page.process.title', 'nav.process', 'activatePage("process")'):

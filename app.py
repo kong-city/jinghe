@@ -1438,6 +1438,23 @@ def _touch_heartbeat() -> None:
         _LAST_SEEN = time.time()
 
 
+def _qs_since(qs: dict, default: int = 0) -> int:
+    """解析增量轮询的 since 参数；非法值回退 default。
+
+    v2.0.5：do_GET 里 7 个状态端点各写一遍相同 try/except，抽成单一实现，
+    行为完全一致（int 转换失败 → 0）。
+    """
+    try:
+        return int((qs.get("since") or [str(default)])[0])
+    except (TypeError, ValueError):
+        return default
+
+
+def _qs_refresh(qs: dict) -> bool:
+    """解析 refresh 开关：仅 1/true/yes 视为真（大小写敏感，与原逻辑一致）。"""
+    return (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+
+
 def _start_window_watchdog(httpd: ThreadingHTTPServer) -> None:
     """仅「打开过窗口」的实例启动看门狗；--no-browser（测试/手动）永不自动退出。"""
 
@@ -2727,6 +2744,33 @@ class Handler(BaseHTTPRequestHandler):
                 return False
         return self._check_host()
 
+    def _check_binary_write_request(self) -> bool:
+        """二进制上传通道（/api/drop-files）的请求来源校验。
+
+        v2.0.4 安全修复：该端点 body 是文件原始字节、Content-Type 为
+        application/octet-stream，无法复用 _check_write_request 的
+        application/json 约束。但绝因此就跳过来源校验——否则跨站页面可用
+        text/plain 简单请求、或 DNS 重绑定携带任意 Host，往本机暂存目录写入
+        最多 2GB 文件（磁盘耗尽 / 临时目录投毒）。
+
+        这里做与 JSON 通道同等的来源防护，只是不校验 Content-Type：
+        * Origin 若存在，必须来自本机（跨站页面必带外部 Origin）；
+        * Host 必须是本机地址（防 DNS 重绑定）；
+        * 原生客户端（curl / 桌面拖拽 / 测试）不带 Origin，放行。
+        """
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            try:
+                parts = urlparse(origin)
+                host = (parts.hostname or "").lower()
+                if host not in ("127.0.0.1", "localhost", "::1"):
+                    self._send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
+                    return False
+            except Exception:
+                self._send_json({"ok": False, "error": "拒绝跨站请求"}, 403)
+                return False
+        return self._check_host()
+
     def _check_host(self) -> bool:
         """Host 头必须是本机地址（防 DNS rebinding：恶意域解析到 127.0.0.1 后
         请求变同源，若无 Host 校验则可读 /api/state、/api/kb/query 拖库）。"""
@@ -2825,6 +2869,9 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if not self._check_host():
             return
+        # v2.0.5：所有 GET 统一在此刷新一次心跳（原 23 个分支各调一次，
+        # 另有 6 个路由漏调）。入口统一覆盖全部通过 Host 校验的请求。
+        _touch_heartbeat()
         try:
             if path == "/":
                 self._serve_index()
@@ -2834,21 +2881,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/heartbeat":
                 # 页面存活信号：窗口开着才有的请求，刷新看门狗计时
-                _touch_heartbeat()
                 self._send_json({"ok": True})
                 return
             if path == "/api/check-update":
-                _touch_heartbeat()
                 self._send_json(self._api_check_update())
                 return
             if path == "/api/merged-status":
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
                 self._send_json(self._api_merged_status(
                     (qs.get("outdir") or [""])[0]))
                 return
             if path == "/api/settings":
-                _touch_heartbeat()
                 self._send_json({
                     "ok": True,
                     "settings": _load_settings(),
@@ -2860,17 +2903,14 @@ class Handler(BaseHTTPRequestHandler):
                 })
                 return
             if path == "/api/state":
-                _touch_heartbeat()
                 self._send_json(self._api_state())
                 return
             if path == "/api/kb/status":
                 # S9：知识库状态（条目数 / 分词器 / 是否已初始化）
-                _touch_heartbeat()
                 self._send_json(kb.kb_status(KB_DIR))
                 return
             if path == "/api/sub/list":
                 # S12a：订阅列表（含 last_seen / 失败计数 / due 状态）
-                _touch_heartbeat()
                 subs = subscription_store.list_subs()
                 due_ids = {s["id"] for s in subscription_store.due_subs()}
                 for s in subs:
@@ -2881,20 +2921,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/sub/status":
                 # S12a：订阅同步任务状态
-                _touch_heartbeat()
                 self._send_json(subscription_engine.status(
                     int((parse_qs(parsed.query).get("since") or ["0"])[0])))
                 return
             if path == "/api/sub/scheduler":
                 # S13：后台调度器状态（应用内轮询是否在运行）
-                _touch_heartbeat()
                 self._send_json({"ok": True,
                                  "scheduler": subscription_scheduler.status()})
                 return
             if path == "/api/artifacts":
                 # v1.0.8（T3 接线）：本次产物清单，供精读/修订下拉直接选，
                 # 消掉「手填产物路径」环节（序号名会随批次漂移，手填易错）
-                _touch_heartbeat()
                 q = parse_qs(parsed.query)
                 self._send_json(_list_artifacts(
                     (q.get("outdir") or [""])[0]))
@@ -2902,111 +2939,80 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/artifacts/history":
                 # v1.5.0（T4 产物中心）：跨批次历史索引，只读枚举白名单内
                 # 所有产物批次，供首页「产物中心」卡片展示历史与软件内打开。
-                _touch_heartbeat()
                 self._send_json(_list_artifact_history())
                 return
             if path == "/api/progress":
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(self._api_progress(since))
                 return
             if path == "/api/tools/probe":
                 # S1：工具健康探测只在前端启动时 / 用户刷新时调用一次，
                 # 绝不挂到 400ms 轮询的 /api/state 上，避免反复起子进程。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                refresh = _qs_refresh(qs)
                 self._send_json(self._api_tools_probe(refresh))
                 return
             if path == "/api/audio/status":
                 # S3：转写进度独立轮询，不塞进阶段 1 的 /api/progress 事件队列。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(self._api_audio_status(since))
                 return
             if path == "/api/video/status":
                 # S4：视频提取进度独立轮询，与音频 / 阶段 1 三条队列互不相交。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(self._api_video_status(since))
                 return
             if path == "/api/media/status":
                 # S5：链接提取批量进度独立轮询，与阶段 1 / 音频 / 视频 / 精读
                 # 四条队列互不相交。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(link_media.status(since))
                 return
             if path == "/api/refine/status":
                 # S7：精读 / 修订进度独立轮询（增量事件）。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(refine.status(since))
                 return
             if path == "/api/refine/models":
                 # S7：列出本机 ollama 已就绪模型（S7a 地基：缺工具诚实拒绝，不编造模型名）。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                refresh = _qs_refresh(qs)
                 self._send_json(refine.listed_models(refresh=refresh))
                 return
             if path == "/api/refine/backend":
                 # S7b：读后端配置 —— 必须走 public_config()（api_key 脱敏），
                 # 绝不回显 settings 或 backend.json 里的真实 key。
-                _touch_heartbeat()
                 self._send_json({"ok": True, "config": backend.public_config()})
                 return
             if path == "/api/refine/artifact":
                 # S7d：只读预览精读/修订产物；限定 derived/ 内 + .md/.html，防路径穿越。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
                 artifact = (qs.get("path") or [""])[0]
                 self._send_json(self._api_refine_artifact(artifact))
                 return
             if path == "/api/pdf/ocr/status":
                 # 可选 OCR：本机 tesseract + poppler 工具链探测
-                _touch_heartbeat()
                 self._send_json(pdf_ocr.status())
                 return
             if path == "/api/update/check":
                 # v0.4.8：只查版本（当前 / 最新 / 有无安装包），不下载、不安装。
-                _touch_heartbeat()
                 self._send_json(self._api_update_check())
                 return
             if path == "/api/update/status":
                 # v0.4.8：自更新进度独立轮询，不污染阶段 1 / 音频 / 视频三条队列。
-                _touch_heartbeat()
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 self._send_json(self._api_update_status(since))
                 return
             if path == "/api/components":
                 # S10：设置页「相关组件」清单（探测结果 + 安装任务状态）
                 qs = parse_qs(parsed.query)
-                refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                refresh = _qs_refresh(qs)
                 self._send_json(components.list_components(refresh=refresh))
                 return
             if path == "/api/components/environment":
@@ -3019,7 +3025,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 读 docs/组件与环境清单.md 顶部的机器可读块，与本机真实探测
                 # 结果对账，报告「缺哪些 / 版本差多少」。补缺仍走用户点「启用」。
                 qs = parse_qs(parsed.query)
-                refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                refresh = _qs_refresh(qs)
                 self._send_json(components.compare_with_manifest(refresh=refresh))
                 return
             if path == "/api/components/auto-install":
@@ -3042,10 +3048,7 @@ class Handler(BaseHTTPRequestHandler):
                 # S10：安装进度轮询（since 增量事件，仿自更新的事件队列）
                 # v0.10：cid 指定组件；cid=* 一次返回全部任务（并发安装用）
                 qs = parse_qs(parsed.query)
-                try:
-                    since = int((qs.get("since") or ["0"])[0])
-                except (TypeError, ValueError):
-                    since = 0
+                since = _qs_since(qs)
                 cid = (qs.get("cid") or [""])[0].strip()
                 self._send_json(components.install_status(since, cid or None))
                 return
@@ -3200,6 +3203,11 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         # v0.4.9：拖拽上传——body 是文件原始字节而非 JSON，必须在 _read_json 之前拦截。
         if path == "/api/drop-files":
+            # v2.0.4：二进制通道也要过来源校验（Origin / Host），否则可被跨站
+            # 简单请求或 DNS 重绑定利用写满暂存目录。不能用 _check_write_request
+            # （它强制 application/json），改用等价的二进制版本。
+            if not self._check_binary_write_request():
+                return
             self._api_drop_files(parsed.query)
             return
         # 安全加固：写操作来源校验（CSRF / DNS 重绑定）；drop-files 走独立二进制通道
