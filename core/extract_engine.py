@@ -63,6 +63,27 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 # 数字/日期/人名线索（提高句子信息量权重）
 _NUMERIC = re.compile(r"\d")
 
+# 纯 HTML 注释碎片判定（锚点注释被切句后残留的 "<!" / "-- ... -->" 等）
+_COMMENT_ONLY = re.compile(r"^(?:<!--.*-->|<!|-->|<!DOCTYPE[^>]*>)$", re.S)
+
+
+def _is_comment_fragment(text: str) -> bool:
+    """判断一个句子片段是否只是 HTML 注释的残骸（不是正文）。
+
+    切句会把 ``<!-- anchor: doc_x | block: 1 -->`` 拆成 ``<!`` 与
+    ``-- anchor: doc_x | block: 1 -->`` 两段——两段都要判掉，
+    否则锚点注释会混进提纯核心（实测曾占 8 条核心中的 5 条）。
+    """
+    s = (text or "").strip()
+    if not s:
+        return True
+    if _COMMENT_ONLY.match(s):
+        return True
+    # 以 "--" 开头、以 "-->" 结尾的注释残骸（含锚点内容）
+    if s.startswith("--") and s.endswith("-->"):
+        return True
+    return False
+
 
 # --------------------------------------------------------------------------- #
 # 1. 分块与分句
@@ -94,7 +115,15 @@ def split_sentences(text: str) -> list[str]:
 
 
 def collect_sentences(blocks: list[dict]) -> list[dict]:
-    """把块展开成句子列表，每句带其所属块号与结构特征。"""
+    """把块展开成句子列表，每句带其所属块号与结构特征。
+
+    v2.1.3：跳过纯 HTML 注释片段（锚点注释等）——源 md 里的
+    ``<!-- anchor: doc_xxx | block: N -->`` 会被 _SENT_SPLIT 切成
+    ``<!`` 与 ``-- anchor: ... --`` 两句并成为高分候选，导致提纯核心
+    混入大量注释垃圾（实测 8 条核心里 5 条是垃圾）。
+    块号 n 由 split_blocks 分配，此处只过滤句子、**不动块号**，
+    因此「提纯核心可回溯到原文块」的契约不受影响。
+    """
     sents: list[dict] = []
     for b in blocks:
         btext = b["text"]
@@ -111,6 +140,8 @@ def collect_sentences(blocks: list[dict]) -> list[dict]:
                 return sents
             body = p.strip()
             if not body:
+                continue
+            if _is_comment_fragment(body):
                 continue
             sents.append({
                 "idx": len(sents),

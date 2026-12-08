@@ -152,6 +152,69 @@ class TestRefineToc(unittest.TestCase):
         spec = (ROOT / "build.spec").read_text(encoding="utf-8")
         self.assertIn("'toc'", spec)
 
+    # ---------- v2.1.3 修复项（专家侦察实测复现）----------
+    def test_13_line_is_absolute(self):
+        """行号必须是**绝对行号**——早期记的是区块内相对行号，点击会跳错位置。
+
+        实测复现：区块内相对行号 = 2，真实绝对行号 = 11，偏移 9 行。
+        """
+        md = ("# T\n\n## 文档信息\n\n- a\n- b\n\n## 核心知识点\n\n"
+              "<!-- anchor: doc_x | block: 1 -->\n- 条目\n"
+              "  <sub>关键词：k ｜ 评分：0.9</sub>\n")
+        r = self.toc.build_toc(md)
+        actual = [i + 1 for i, l in enumerate(md.splitlines())
+                  if l.strip() == "- 条目"][0]
+        self.assertEqual(r["points"][0]["line"], actual,
+                         "line 必须是正文所在行的绝对行号")
+
+    def test_14_anchor_with_hyphen(self):
+        """锚点可含连字符（heading_path: Foo-Bar / member: chapter-01.md）。
+
+        早期正则用 [^-]*? 排除连字符，这类锚点整条 NO-MATCH、条目被丢弃。
+        """
+        for anchor in (
+                "<!-- anchor: doc_abc | block: 1 -->",
+                "<!-- anchor: doc_abc | block: 1 | heading_path: Foo-Bar -->",
+                "<!-- anchor: doc_abc | member: chapter-01.md -->"):
+            self.assertIsNotNone(self.toc._ANCHOR_RE.search(anchor),
+                                 "锚点未匹配：%s" % anchor)
+
+    def test_15_section_constant_matches_keys(self):
+        """区块常量须与 _split_sections 返回的键一致（键不带 '## '）。"""
+        sections, starts = self.toc._split_sections(
+            "## 文档信息\n\nx\n\n## 核心知识点\n\ny\n\n## 提纯元数据\n\nz")
+        self.assertIn(self.toc._CORE_SECTION, sections)
+        self.assertNotIn("##", self.toc._CORE_SECTION)
+        self.assertTrue(self.toc.build_toc(self.md)["has_meta"],
+                        "has_meta 应为 True（常量修正后直查命中）")
+
+    def test_16_comment_fragments_excluded(self):
+        """锚点注释碎片不得进入提纯核心（曾占 8 条核心中的 5 条）。
+
+        块号 n 由 split_blocks 分配，只过滤句子——溯源契约不受影响。
+        """
+        import core.extract_engine as EE
+        src = ("<!-- anchor: doc_x | block: 1 -->\n"
+               "这是真正的正文内容，足够长以便成为候选句子。\n"
+               "<!-- anchor: doc_x | block: 2 | page: 3 | line: 1..12 -->\n")
+        sents = EE.collect_sentences(EE.split_blocks(src))
+        self.assertTrue(sents, "应保留正文句子")
+        for s in sents:
+            self.assertNotIn("anchor:", s["text"],
+                             "锚点注释残骸进入了核心：%r" % s["text"])
+            self.assertNotIn(s["text"].strip(), ("<!", "-->", "--"))
+
+    def test_17_block_numbers_preserved(self):
+        """过滤注释碎片后，块号编号不变（溯源契约）。"""
+        import core.extract_engine as EE
+        src = ("<!-- anchor: doc_x | block: 1 -->\n正文甲\n"
+               "<!-- anchor: doc_x | block: 2 -->\n正文乙\n")
+        blocks = EE.split_blocks(src)
+        sents = EE.collect_sentences(blocks)
+        # 4 行非空 → 4 个块，注释行照常占号（不重排编号）
+        self.assertEqual([b["n"] for b in blocks], [1, 2, 3, 4])
+        self.assertEqual(sorted({s["block"] for s in sents}), [2, 4])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

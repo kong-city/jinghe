@@ -17,37 +17,52 @@ from pathlib import Path
 __version__ = "0.1.0"
 
 # 提纯产物的核心知识点区块
-_CORE_SECTION = "## 核心知识点"
-_META_SECTION = "## 提纯元数据"
+# 注意：_split_sections 返回的键**不带** "## " 前缀，常量须与之一致
+# （早期版本写成 "## 核心知识点"，导致直查恒 None、永远走模糊兜底分支）。
+_CORE_SECTION = "核心知识点"
+_META_SECTION = "提纯元数据"
 
-_ANCHOR_RE = re.compile(
-    r"<!--\s*anchor:\s*(?P<anchor>[^-]*?)\s*-->")
+# 锚点内容可含任意字符（含连字符，如 heading_path: Foo-Bar / member: chapter-01.md），
+# 不能用 [^-]*? 这类排除连字符的字符类——否则这些条目会被整条丢弃。
+_ANCHOR_RE = re.compile(r"<!--\s*anchor:\s*(?P<anchor>.*?)\s*-->", re.S)
 _KW_RE = re.compile(r"关键词：(?P<kw>[^｜|]*)")
 _SCORE_RE = re.compile(r"评分：(?P<score>[0-9.]+)")
 _BLOCK_RE = re.compile(r"block:\s*(?P<block>\d+)")
 
 
-def _split_sections(text: str) -> dict:
-    """按二级标题切分，返回 {标题: 正文}。"""
+def _split_sections(text: str) -> tuple[dict, dict]:
+    """按二级标题切分。
+
+    返回 ``({标题: 正文}, {标题: 该段首行的绝对行号})``。
+    行号必须是**绝对行号**（1 基）——前端用它定位预览框里的目标行；
+    早期版本记的是区块内相对行号，导致点击目录跳错位置。
+    """
     out: dict[str, str] = {}
+    starts: dict[str, int] = {}
     cur = ""
+    start = 1
     buf: list[str] = []
-    for line in (text or "").splitlines():
+    for idx, line in enumerate((text or "").splitlines(), start=1):
         m = re.match(r"^##\s+(.+?)\s*$", line)
         if m:
             if cur:
                 out[cur] = "\n".join(buf)
             cur = m.group(1)
+            starts[cur] = idx + 1   # 标题下一行是本段首行
             buf = []
         elif cur:
             buf.append(line)
     if cur:
         out[cur] = "\n".join(buf)
-    return out
+    return out, starts
 
 
-def _parse_points(core_text: str) -> list[dict]:
-    """解析核心知识点区块：每条取锚点、block、摘要、关键词、评分。"""
+def _parse_points(core_text: str, base_line: int = 1) -> list[dict]:
+    """解析核心知识点区块：每条取锚点、block、摘要、关键词、评分。
+
+    ``base_line`` 是该区块首行在原文件中的绝对行号，用于把区块内相对
+    行号换算成绝对行号。
+    """
     points: list[dict] = []
     lines = (core_text or "").splitlines()
     idx = 0
@@ -61,11 +76,13 @@ def _parse_points(core_text: str) -> list[dict]:
         block_m = _BLOCK_RE.search(anchor_raw)
         # 锚点之后的第一条非空行是正文
         text = ""
+        text_line = idx + 1
         j = idx + 1
         while j < len(lines):
             stripped = lines[j].strip()
             if stripped and not stripped.startswith("<sub"):
                 text = stripped.lstrip("- ").strip()
+                text_line = j
                 break
             j += 1
         # 该条目的 <sub> 行（关键词/依据/评分）
@@ -86,7 +103,7 @@ def _parse_points(core_text: str) -> list[dict]:
             "text": text,
             "keywords": keywords,
             "score": float(sc_m.group("score")) if sc_m else None,
-            "line": idx + 1,
+            "line": base_line + text_line,   # 绝对行号（正文所在行）
         })
         idx = j if j > idx else idx + 1
     return points
@@ -129,18 +146,19 @@ def build_toc(md_text: str, *, max_groups: int = 12) -> dict:
     if not md_text:
         return {"ok": True, "mode": "none", "count": 0, "groups": [],
                 "points": [], "reason": "空内容"}
-    sections = _split_sections(md_text)
+    sections, starts = _split_sections(md_text)
     core = sections.get(_CORE_SECTION)
     if core is None:
-        # 可能有别的标题写法；兜底：找含「核心」与「知识点」的标题
+        # 兜底：找标题里同时含「核心」与「知识点」的段落（修订产物标题是
+        # 「核心知识点（含修订）」）。要求**精确**匹配以免误取「核心知识点附录」。
         for title, body in sections.items():
-            if "核心" in title and "知识点" in title:
+            if "核心" in title and "知识点" in title and "附录" not in title:
                 core = body
                 break
     if core is None:
         return {"ok": True, "mode": "none", "count": 0, "groups": [],
                 "points": [], "reason": "非提纯产物（无核心知识点区块）"}
-    points = _parse_points(core)
+    points = _parse_points(core, starts.get(_CORE_SECTION, 1))
     if not points:
         return {"ok": True, "mode": "none", "count": 0, "groups": [],
                 "points": [], "reason": "核心知识点区块为空"}
