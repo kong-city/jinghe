@@ -49,32 +49,38 @@ def find_hits(body: str, terms: list[str]) -> list[dict]:
 
     返回 ``[{"term": str, "start": int, "end": int}, ...]``，
     按出现位置排序；同一词的多次出现都记录。
+
+    **大小写不敏感**：FTS5（trigram/unicode61）与 SQLite 的 LIKE 都不敏感，
+    而 Python 的 str.find 敏感——若不统一，会出现「检索命中了这条，但解释
+    说命中词为空、相关度 0.00」的自相矛盾（实测查 OCR 命中正文 ocr 即如此）。
     """
     hits: list[dict] = []
     text = body or ""
     for term in terms:
         if not term:
             continue
-        start = 0
-        while True:
-            idx = text.find(term, start)
-            if idx < 0:
-                break
-            hits.append({"term": term, "start": idx, "end": idx + len(term)})
-            start = idx + len(term)
+        try:
+            pattern = re.compile(re.escape(term), re.IGNORECASE)
+        except re.error:
+            continue
+        for m in pattern.finditer(text):
+            hits.append({"term": term, "start": m.start(), "end": m.end()})
     hits.sort(key=lambda h: (h["start"], h["end"]))
     return hits
 
 
 def _merge_hits(hits: list[dict]) -> list[dict]:
-    """合并重叠命中区间（避免高亮嵌套）。"""
+    """合并重叠命中区间（避免高亮嵌套）。
+
+    保留**首个**词的 term（不拼接）——拼接会造出「学学术」这种不存在的词，
+    导致 matched_terms 的精确比对匹配不到、解释变空。
+    """
     merged: list[dict] = []
     for h in hits:
         if merged and h["start"] < merged[-1]["end"]:
             prev = merged[-1]
             if h["end"] > prev["end"]:
                 prev["end"] = h["end"]
-                prev["term"] = prev["term"] + h["term"]
             continue
         merged.append(dict(h))
     return merged

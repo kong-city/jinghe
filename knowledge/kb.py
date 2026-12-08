@@ -465,6 +465,10 @@ def query(kb_dir, text, *, limit=20) -> dict:
         fts_terms = [t for t in terms if len(t) >= 3]
         can_use_fts = fts and tokenizer == "trigram" and terms and \
             len(fts_terms) == len(terms)
+        # 两条路都多取一些再在 Python 里排序——否则 SQL 的 LIMIT 会先按
+        # 块号/bm25 截断，可能把「命中词更多」的块砍掉（实测 limit=1 时
+        # 命中 2 词的块被砍、只剩命中 1 词的）。
+        fetch = min(max(limit * 5, limit), 1000)
         if can_use_fts:
             try:
                 if len(terms) == 1:
@@ -477,7 +481,7 @@ def query(kb_dir, text, *, limit=20) -> dict:
                        JOIN entries e ON e.id=f.id
                        WHERE entries_fts MATCH ?
                        ORDER BY _bm25 LIMIT ?""",
-                    (match_expr, limit),
+                    (match_expr, fetch),
                 ).fetchall()
                 results = [dict(r) for r in rows]
                 mode = "trigram"
@@ -492,7 +496,6 @@ def query(kb_dir, text, *, limit=20) -> dict:
             # LIKE 兜底：任意长度（含 2 字中文词）、trigram 未命中或不可用时。
             # 多词 → 逐词 OR；多取一些再在 Python 里按相关性排——
             # 否则按块号截断会切掉最相关的。
-            fetch = min(max(limit * 5, limit), 1000)
             if len(terms) > 1:
                 where = " OR ".join(
                     "body LIKE ? ESCAPE '\\'" for _ in terms)
@@ -506,7 +509,10 @@ def query(kb_dir, text, *, limit=20) -> dict:
                 args + [fetch],
             ).fetchall()
             results = [dict(r) for r in rows]
-            mode = mode if mode == "trigram" else "like"
+            # v2.1.5：trigram 路返回 0 行而走 LIKE 兜底时，mode 必须**真的**
+            # 改成 like——留着 "trigram" 会让「匹配来源」这个说明本身说谎
+            # （实测索引陈旧时 mode=trigram，行其实来自 LIKE）。
+            mode = "like"
         # 只回传带来源标注的字段 + 命中解释；正文按命中位置截片段
         out = []
         for r in results:
@@ -531,16 +537,22 @@ def query(kb_dir, text, *, limit=20) -> dict:
                 "coverage": exp["coverage"],
                 "hit_count": exp["hit_count"],
                 "outside_hits": exp["outside_hits"],
+                # v2.1.5：必须把 raw_score 带进 item——否则 normalize_scores
+                # 取不到，SQL 层算的 bm25 被整段丢弃、白算。
+                "raw_score": exp["raw_score"],
             }
             out.append(item)
-        # 按相关性排序：命中词占比 → 原始分（bm25，越负越相关）→ 块号
+        # 按相关性排序：命中词占比 → 批内相关度（rank_score，两路方向统一）
+        # → 块号。**不能直接用 raw_score 排序**：bm25 是负值（越负越相关，
+        # 升序才对），而 LIKE 路的合成值越大越相关（升序就反了）。
         out = explain.normalize_scores(out)
         out.sort(key=lambda x: (-x.get("score", 0.0),
-                                x.get("raw_score", 0.0) if x.get("raw_score") is not None else 0.0,
+                                -x.get("rank_score", 0.0),
                                 x.get("block", 0)))
         out = out[:limit]
         for item in out:
             item.pop("raw_score", None)
+            item.pop("rank_score", None)
         return {"ok": True, "mode": mode, "count": len(out), "results": out}
     finally:
         conn.close()

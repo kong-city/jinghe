@@ -175,6 +175,106 @@ class TestQueryIntegration(unittest.TestCase):
             self.assertEqual(r["results"], [])
 
 
+    # ---------- v2.1.5 修复项（专家实测复现）----------
+    def test_21_case_insensitive_match(self):
+        """命中判定必须与 FTS/LIKE 一致（都大小写不敏感）。
+
+        阻断级缺陷：查「OCR」命中正文「ocr」的块时，旧实现用 str.find
+        （敏感）→ matched_terms=[]、score=0.0，前端显示「命中 · 相关度
+        0.00」，自相矛盾，比不做更糟。
+        """
+        import explain
+        e = explain.explain("这是关于 ocr 识别的一段内容", "OCR")
+        self.assertEqual(e["matched_terms"], ["OCR"])
+        self.assertEqual(e["score"], 1.0)
+        self.assertTrue(e["highlights"], "应给出高亮位置")
+
+    def test_22_overlap_merge_keeps_first_term(self):
+        """重叠合并保留首个词（不拼成「学学术」这类不存在的词）。"""
+        import explain
+        e = explain.explain("学术研究的方法", "学术")
+        self.assertEqual(e["matched_terms"], ["学术"])
+        self.assertGreater(e["score"], 0.0)
+
+    def test_23_mode_not_lying(self):
+        """trigram 落空走 LIKE 兜底时，mode 必须真的是 like。
+
+        索引陈旧（entries_fts 为空）时旧实现仍报 trigram——「匹配来源」
+        这个说明本身说谎。
+        """
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self.kb.init_kb(d)
+            p = d / "a.md"
+            p.write_text(SRC_TPL % ("doc_aaa111", "a", "a" * 16)
+                         + "# T\n\n<!-- anchor: doc_aaa111 | block: 1 | page: 1 -->\n"
+                           "目标设定的内容。\n", encoding="utf-8")
+            self.kb.ingest_md(d, p, allowed_roots=[d])
+            conn = sqlite3.connect(str(d / "kb.sqlite3"))
+            conn.execute("DELETE FROM entries_fts")
+            conn.commit()
+            conn.close()
+            r = self.kb.query(d, "目标设定", limit=10)
+            self.assertEqual(r["mode"], "like")
+            self.assertTrue(r["results"])
+            self.assertEqual(r["results"][0]["match_mode"], "like")
+
+    def test_24_bm25_actually_used(self):
+        """bm25 必须真正参与排序（此前 raw_score 没进 item，白算）。"""
+        import sqlite3
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self.kb.init_kb(d)
+            for name, doc, body in (
+                    ("a", "doc_aaa111", "目标设定与学习路径都提到了。"),
+                    ("b", "doc_bbb222", "只有目标设定。")):
+                p = d / (name + ".md")
+                p.write_text(SRC_TPL % (doc, name, doc[-4:] * 16)
+                             + "# T\n\n<!-- anchor: %s | block: 1 | page: 1 -->\n%s\n"
+                               % (doc, body), encoding="utf-8")
+                self.kb.ingest_md(d, p, allowed_roots=[d])
+            r = self.kb.query(d, "目标设定 学习路径", limit=10)
+            self.assertTrue(r["results"])
+            self.assertEqual(r["results"][0]["doc_id"], "doc_aaa111",
+                             "命中两个词的应排前面")
+
+    def test_25_limit_does_not_drop_relevant(self):
+        """limit 截断不应丢掉最相关的块（此前 SQL LIMIT 先砍）。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self.kb.init_kb(d)
+            for name, doc, body in (
+                    ("a", "doc_aaa111", "只有目标设定。"),
+                    ("b", "doc_bbb222", "目标设定与学习路径都提到了。")):
+                p = d / (name + ".md")
+                p.write_text(SRC_TPL % (doc, name, doc[-4:] * 16)
+                             + "# T\n\n<!-- anchor: %s | block: 1 | page: 1 -->\n%s\n"
+                               % (doc, body), encoding="utf-8")
+                self.kb.ingest_md(d, p, allowed_roots=[d])
+            r = self.kb.query(d, "目标设定 学习路径", limit=1)
+            self.assertEqual(len(r["results"]), 1)
+            self.assertEqual(r["results"][0]["doc_id"], "doc_bbb222",
+                             "limit=1 也应返回最相关的那个")
+
+    def test_26_like_route_sorted_by_relevance(self):
+        """LIKE 兜底路也按相关性降序（此前 raw_score 升序=最不相关排最前）。"""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            self.kb.init_kb(d)
+            for name, doc, body in (
+                    ("a", "doc_aaa111", "目标设定。"),
+                    ("b", "doc_bbb222", "目标设定。" + "填充" * 300 + "目标设定。")):
+                p = d / (name + ".md")
+                p.write_text(SRC_TPL % (doc, name, doc[-4:] * 16)
+                             + "# T\n\n<!-- anchor: %s | block: 1 | page: 1 -->\n%s\n"
+                               % (doc, body), encoding="utf-8")
+                self.kb.ingest_md(d, p, allowed_roots=[d])
+            r = self.kb.query(d, "设定", limit=10)
+            covs = [i["coverage"] for i in r["results"]]
+            self.assertEqual(covs, sorted(covs, reverse=True),
+                             "LIKE 路未按相关度降序：%r" % covs)
+
 class TestExplainUi(unittest.TestCase):
 
     def test_15_no_new_endpoint(self):
@@ -216,7 +316,6 @@ class TestExplainUi(unittest.TestCase):
         """新模块必须进 hiddenimports。"""
         spec = (ROOT / "build.spec").read_text(encoding="utf-8")
         self.assertIn("'explain'", spec)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
