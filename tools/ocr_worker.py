@@ -131,14 +131,42 @@ def main() -> int:
                 "low": bool(nlines and conf < _LOW_CONF_PAGE),
             })
         doc.close()
-        text = "\n\n".join(chunks).strip()
-        if not text:
+        raw_text = "\n\n".join(chunks).strip()
+        if not raw_text:
             print("OCR 未识别出任何文字", file=sys.stderr)
             return 4
-        text = cleaner(text).strip()
+        # v2.1.1：逐页清洗后再拼接，保留真实页边界（清洗会删水印行/折叠空行，
+        # 若整篇清洗后再定位页界，字符偏移就失真）。cleaner 是逐行纯函数，
+        # 逐页调用与整篇调用的结果逐字等价（空行折叠跨页边界的差异可忽略）。
+        page_blocks: list[dict] = []
+        for idx, chunk in enumerate(chunks):
+            cleaned_page = cleaner(chunk).strip()
+            if cleaned_page:
+                page_blocks.append({
+                    "page": idx + 1,
+                    "start": 0,  # 下方统一计算最终文本中的字符偏移
+                    "chars": len(cleaned_page),
+                    "text": cleaned_page,
+                })
+        text = "\n\n".join(b["text"] for b in page_blocks).strip()
         if not text:
             print("OCR 清洗后无有效文本", file=sys.stderr)
             return 4
+        # 计算每页在最终 text 中的起止字符偏移（供块级锚点使用）
+        # find 失败（-1）说明该页文本在最终串里定位不到——宁可这一页不标锚点，
+        # 也不能回退到错误偏移（错锚点比没锚点更危险）。
+        cursor = 0
+        located: list[dict] = []
+        for b in page_blocks:
+            pos = text.find(b["text"], cursor)
+            if pos < 0:
+                b["start"] = -1
+                b["end"] = -1
+                continue
+            b["start"] = pos
+            b["end"] = pos + len(b["text"])
+            cursor = b["end"]
+            located.append(b)
 
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(text, encoding="utf-8")
@@ -156,6 +184,13 @@ def main() -> int:
             "low_confidence_pages": [p["page"] for p in valid if p["low"]],
             "low_threshold": _LOW_CONF_PAGE,
             "cleaned": True,
+            # v2.1.1：逐页文本边界（块级锚点用；旧版 worker 无此字段，读方须降级）
+            # 只输出定位成功的页——定位失败的页不标锚点（错锚点比没锚点更危险）。
+            "page_blocks": [
+                {"page": b["page"], "start": b["start"], "end": b["end"],
+                 "chars": b["chars"]}
+                for b in page_blocks if b["start"] >= 0
+            ],
         }
         Path(str(out) + _SIDECAR_SUFFIX).write_text(
             json.dumps(sidecar, ensure_ascii=False, indent=2), encoding="utf-8")

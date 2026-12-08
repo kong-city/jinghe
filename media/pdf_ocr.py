@@ -27,7 +27,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
+
+import media_runtime
 
 __version__ = "0.3.0"
 
@@ -155,6 +159,79 @@ def _quality_report(text: str, quality: dict) -> dict:
         return {"可用": False, "原因": str(exc)[:120]}
 
 
+# 多 PDF 并发 OCR 时，read→merge→write 必须在同一把锁内，否则会丢条目
+# （write_provenance 内部的锁只护住单次写，护不住「读旧值到写回」这段窗口）。
+_PROV_MERGE_LOCK = threading.Lock()
+
+
+def _merge_provenance(outdir: Path, new_entries: list) -> list:
+    """合并既有 provenance_media.json 的 entries（与 audio/video 同范式）。
+
+    整段 read+merge+write 在模块级锁内串行化，避免并发 OCR 互相覆盖。
+    """
+    with _PROV_MERGE_LOCK:
+        old = media_runtime.read_provenance(outdir)
+        prior = old.get("entries") if isinstance(old, dict) else None
+        entries = list(prior) if isinstance(prior, list) else []
+        entries.extend(new_entries)
+        media_runtime.write_provenance(outdir, entries=entries)
+        return entries
+
+
+def _anchored_body(text: str, quality: dict, doc_id: str) -> str:
+    """按 worker 的逐页边界插入块级锚点（真实页码）。
+
+    page_blocks 来自 worker sidecar（v2.1.1+）；旧版 worker 无此字段时
+    诚实降级为「无锚点正文」，绝不编造页码。锚点从后往前插，避免偏移失效。
+    """
+    blocks = quality.get("page_blocks") or []
+    if not blocks or not doc_id:
+        return text
+    inserts: list[tuple[int, str]] = []
+    for idx, b in enumerate(sorted(blocks, key=lambda x: x.get("start", 0)), 1):
+        start = b.get("start")
+        if not isinstance(start, int) or not (0 <= start <= len(text)):
+            continue
+        line = "%d..%d" % (b.get("start", 0) + 1, b.get("end", 0))
+        anchor = media_runtime.block_anchor(
+            doc_id, idx, page=b.get("page"), line=line)
+        inserts.append((start, anchor + "\n"))
+    out = text
+    for pos, anchor in reversed(inserts):
+        out = out[:pos] + anchor + out[pos:]
+    return out
+
+
+def _ocr_provenance_entry(pdf: Path, md: Path, quality: dict) -> dict:
+    """OCR 产物的可追溯条目（不参与阶段 1 件数对账）。"""
+    item = {
+        "capability": "pdf_ocr",
+        "name": pdf.name,
+        "format": ".pdf",
+        "status": "成功",
+        "reason": "",
+        "converter": "rapidocr-onnxruntime (OCR 后处理)",
+        "tool": {"name": "rapidocr-onnxruntime",
+                 "version": (quality.get("engine") or "").replace(
+                     "rapidocr-onnxruntime", "").strip()},
+        "path": str(md),
+        "doc_id": "",
+        "pages": quality.get("pages_ocr", 0),
+        "anchors": ["block", "page", "line"] if quality.get("page_blocks") else [],
+    }
+    try:
+        info = media_runtime.source_info(pdf)
+        item["doc_id"] = info["doc_id"]
+        item["sha256"] = info["sha256"]
+    except OSError:
+        pass
+    if quality.get("avg_confidence") is not None:
+        item["avg_confidence"] = quality["avg_confidence"]
+    if quality.get("low_confidence_pages"):
+        item["low_confidence_pages"] = quality["low_confidence_pages"]
+    return item
+
+
 def _confidence_level(avg) -> str:
     """置信度分级：高/中/低/未知。只做标注，不改状态语义、不阻断产物。"""
     if not isinstance(avg, (int, float)):
@@ -196,6 +273,14 @@ def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, di
         if not text:
             raise RuntimeError("OCR 未识别出任何文字")
         quality = _read_quality(out_txt)
+        # v2.1.1：逐页边界随质量旁车带出（旧版 worker 无此字段 → 无锚点降级）
+        blocks = quality.get("page_blocks")
+        if isinstance(blocks, list):
+            quality["page_blocks"] = [
+                b for b in blocks if isinstance(b, dict)
+                and isinstance(b.get("start"), int) and isinstance(b.get("end"), int)
+                and 0 <= b["start"] < b["end"]
+            ]
         # v2.1.0：叠加泛化后的 6 项质量报告（书特定锚点/页数已泛化，
         # 不套用《软技能》的 73 页与专名）。失败只写进 quality，
         # 绝不阻断产物——沿用「诚实降级」语义。
@@ -268,7 +353,28 @@ def ocr_pdf_to_md(pdf_path: str | Path, outdir: str | Path,
                     metrics.get("②水印循环行", "n/a"),
                     metrics.get("⑥单字符碎片行", "n/a"))
         header += " -->\n"
-        md.write_text(header + "# %s\n\n%s\n" % (pdf.name, text), encoding="utf-8")
+        # v2.1.1：补标准 8 字段 src 注释（doc_id/sha256 来自源 PDF 字节）+
+        # 逐页块级锚点（worker 提供真实页界）。产物在 outdir 根，不碰 out/md/
+        # 冻结对账盘。source_info 失败或无页界时诚实降级，不影响产物写出。
+        doc_id, anchor_keys = "", []
+        try:
+            info = media_runtime.source_info(pdf)
+            doc_id = info["doc_id"]
+            anchor_keys = ["block", "page", "line"] if quality.get("page_blocks") else ["none"]
+            src_comment = media_runtime.source_comment(
+                pdf, ".pdf", "rapidocr-onnxruntime (OCR 后处理)",
+                anchors=anchor_keys, stamp=time.strftime("%Y-%m-%d %H:%M:%S"))
+            header += src_comment + "\n"
+        except OSError:
+            pass
+        body = _anchored_body(text, quality, doc_id)
+        md.write_text(header + "# %s\n\n%s\n" % (pdf.name, body), encoding="utf-8")
+        # provenance 留痕：合并既有 entries，不覆盖 audio/video/word 的记录
+        try:
+            entry = _ocr_provenance_entry(pdf, md, quality)
+            _merge_provenance(out, [entry])  # 内部已含 read+merge+原子 write
+        except (OSError, ValueError):
+            pass  # provenance 是溯源增强，失败不影响 OCR 产物成功
         return {"ok": True, "skipped": False, "path": str(md),
                 "state": state, "chars": len(text), "quality": quality}
     except Exception as exc:

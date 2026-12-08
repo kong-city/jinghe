@@ -1655,7 +1655,9 @@ def _is_out_of_scope(status: str) -> bool:
 # onnxruntime 崩溃」的归因，但真正的失败原因是 CID 子集字体的 ToUnicode
 # 映射不完整——内核文案属于冻结范围，不在那里改。这里在 L4 后处理层识别
 # 这类降级并给出准确诊断 + 行动指引（不篡改内核产出的清单文件）。
-_OCR_RELATED_STATUS = ("需专用解析器", "需先 OCR", "疑似扫描件")
+# v2.1.1：补「待安装依赖…属扫描件」这一路（内核 extract.py:1543-1545），
+# 旧三词漏掉它，导致这类降级件不被 OCR 补救。
+_OCR_RELATED_STATUS = ("需专用解析器", "需先 OCR", "疑似扫描件", "属扫描件")
 
 
 def _ocr_degraded_names(outdir: str | Path) -> set[str]:
@@ -1681,6 +1683,61 @@ def _ocr_degraded_names(outdir: str | Path) -> set[str]:
         name = str(entry.get("path") or "")
         if name.lower().endswith(".pdf"):
             names.add(Path(name).name)
+    return names
+
+
+# v2.1.1：识别「内核判成功、但正文疑似 CID 乱码」的 PDF。
+# 内核 0.6 门禁只返回 bool、provenance 不留分数，导致部分乱码件因已有 >40 字
+# 产物被 OCR 的 skip 逻辑放过。这里在后处理层用更严的复核线找出它们，
+# 只决定是否 force 重跑 OCR，不改内核状态、不写任何文件。
+_REASONABLE_CHARS_RE = re.compile(
+    r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef"
+    r"\u2010-\u2027\u2030-\u205e\x20-\x7e\s]")
+_LATIN1_FRAGMENT_RE = re.compile(r"[\u00a0-\u00ff]")
+_SUSPICIOUS_RATIO = 0.85   # 后处理复核线（非内核门禁阈值）
+
+
+def _ocr_suspicious_success_names(outdir: str | Path) -> set[str]:
+    """从 provenance.json 找「status=成功但产物疑似乱码」的 PDF 文件名。
+
+    只读 provenance 与已落盘的阶段 1 产物，绝不写文件（冻结契约）。
+    Latin-1 碎片副条件抑制合法西文文档误伤。
+    """
+    names: set[str] = set()
+    prov = Path(outdir) / "provenance.json"
+    if not prov.is_file():
+        return names
+    try:
+        data = json.loads(prov.read_text(encoding="utf-8"))
+    except Exception:
+        return names
+    for entry in data.get("entries") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("status") or "") not in ("成功", "成功（markitdown）"):
+            continue
+        rel_pdf = str(entry.get("path") or "")
+        if not rel_pdf.lower().endswith(".pdf"):
+            continue
+        artifact = str(entry.get("artifact") or "")
+        if not artifact:
+            continue
+        body_path = Path(outdir) / artifact
+        if not body_path.is_file():
+            continue
+        try:
+            body = re.sub(r"<!--.*?-->", " ",
+                          body_path.read_text(encoding="utf-8", errors="replace"),
+                          flags=re.S)
+        except OSError:
+            continue
+        if len(body) < 40:
+            continue
+        good = len(_REASONABLE_CHARS_RE.findall(body))
+        latin1 = len(_LATIN1_FRAGMENT_RE.findall(body))
+        if (good / len(body) < _SUSPICIOUS_RATIO
+                and latin1 / len(body) >= 0.02):
+            names.add(Path(rel_pdf).name)
     return names
 
 
@@ -1952,6 +2009,9 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
                 ocr_st = pdf_ocr.status()
                 degraded = _ocr_degraded_names(job.outdir)
                 if ocr_st.get("available"):
+                    # v2.1.1：内核「成功但疑似乱码」的件也强制重跑 OCR，
+                    # 修复「部分乱码过 0.6 门禁、因已有 >40 字产物被跳过」。
+                    degraded |= _ocr_suspicious_success_names(job.outdir)
                     pdfs = [str(s) for s in list(job.inputs or [])
                             if str(s).lower().endswith(".pdf")]
                     if pdfs:
