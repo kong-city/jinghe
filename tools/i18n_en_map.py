@@ -272,6 +272,11 @@ EN = {
     # v2.1.2：提纯目录
     "提纯目录": "Refinement outline",
     "条": "items",
+    # v2.1.4：检索结果解释（为什么命中）
+    "命中": "Matched",
+    "相关度": "Relevance",
+    "全文索引": "Full-text index",
+    "模糊匹配": "Fuzzy match",
     # v1.7.0：同源块反向引用（借鉴思源）
     "同源块": "Blocks from same source",
     "本文暂无其他块": "No other blocks in this document",

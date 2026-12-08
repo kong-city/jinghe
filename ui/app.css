@@ -2109,3 +2109,10 @@ html[data-theme="dark"] .refine-toc-item {
 html[data-theme="dark"] .refine-toc-item:hover {
   background: var(--c-surface-2, #2A2D33); border-color: var(--c-border);
 }
+
+/* v2.1.4：检索结果解释行——命中词 / 相关度 / 匹配方式 */
+.kb-why {
+  font-size: 11px; line-height: 1.5; margin: 1px 0 3px;
+  color: #1F6B8F; opacity: 0.9;
+}
+html[data-theme="dark"] .kb-why { color: #7FB8D8; }

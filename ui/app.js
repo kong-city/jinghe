@@ -3390,8 +3390,30 @@
     return String(item.body || item.snippet || "");
   }
 
-  function kbHighlight(container, text, keyword) {
+  // v2.1.4：命中高亮。
+  //   highlights 存在 → 按后端给的精确坐标渲染（检索模式）；
+  //   否则 → 按 keyword 整串匹配（浏览模式，保持旧行为）。
+  // 全部用 DOM API 构造（textContent / createElement），不使用 innerHTML，
+  // 因此不存在 XSS 风险。
+  function kbHighlight(container, text, keyword, highlights) {
     text = String(text || "");
+    if (highlights && highlights.length) {
+      var cursor = 0;
+      highlights.forEach(function (h) {
+        var s = Math.max(cursor, h.start || 0);
+        var e = Math.min(text.length, h.end || 0);
+        if (e <= s) return;
+        if (s > cursor) container.appendChild(document.createTextNode(text.slice(cursor, s)));
+        var m = document.createElement("mark");
+        m.className = "kb-mark";
+        m.textContent = text.slice(s, e);
+        container.appendChild(m);
+        cursor = e;
+      });
+      if (cursor < text.length) container.appendChild(document.createTextNode(text.slice(cursor)));
+      return;
+    }
+    // 旧路径：整串匹配
     if (!keyword || text.indexOf(keyword) < 0) {
       container.appendChild(document.createTextNode(text.length > 500 ? text.slice(0, 500) + "…" : text));
       return;
@@ -3460,9 +3482,21 @@
       meta.className = "kb-block-meta";
       meta.textContent = "((" + item.id + "))  ·  " + (item.locator || "块 " + item.block);
       card.appendChild(meta);
+      // v2.1.4：检索结果附「为什么命中」——命中词 / 相关度 / 匹配方式。
+      if (item.match_mode) {
+        var why = document.createElement("div");
+        why.className = "kb-why";
+        var terms = (item.matched_terms || []).join("、");
+        var modeTxt = item.match_mode === "trigram"
+          ? tr("全文索引") : tr("模糊匹配");
+        why.textContent = tr("命中") + " " + terms
+          + " · " + tr("相关度") + " " + (item.score != null ? item.score.toFixed(2) : "—")
+          + " · " + modeTxt;
+        card.appendChild(why);
+      }
       var body = document.createElement("div");
       body.className = "kb-block-body";
-      kbHighlight(body, kbTextOf(item), kw);
+      kbHighlight(body, kbTextOf(item), kw, item.highlights);
       card.appendChild(body);
       card.addEventListener("click", function () {
         kbView.activeId = item.id;

@@ -30,6 +30,8 @@ import sqlite3
 import time
 from pathlib import Path
 
+import explain  # v2.1.4：检索结果解释（为什么命中），独立模块，只读
+
 __version__ = "0.1.0"  # kb 模块自身版本，与软件版本双轨
 
 # ── 解析用的正则（与 extract.py 的产物格式严格对齐）──────────────────────────
@@ -434,7 +436,12 @@ def ingest_dir(kb_dir, product_dir, *, include_ai=False, allowed_roots=None) -> 
 
 # ── 检索 ────────────────────────────────────────────────────────────────────
 def query(kb_dir, text, *, limit=20) -> dict:
-    """关键词检索：优先 FTS5，缺失时降级 LIKE 扫描（诚实提示）。"""
+    """关键词检索：优先 FTS5，缺失时降级 LIKE 扫描（诚实提示）。
+
+    v2.1.4：结果带「为什么命中」的解释——命中词、高亮位置、相关度分数、
+    匹配来源（trigram / LIKE 兜底），并**按相关性排序**（此前按块号排，
+    等于乱序）。既有返回字段一个不动，只新增。
+    """
     q = (text or "").strip()
     if not q:
         return {"ok": False, "error": "查询词为空", "results": []}
@@ -449,45 +456,91 @@ def query(kb_dir, text, *, limit=20) -> dict:
         tokenizer = meta_t[0] if meta_t else ""
         results = []
         mode = "like"
-        if fts and tokenizer == "trigram" and len(q) >= 3:
-            # trigram 支持中文子串；用 LIKE 风格短语，整串作为一个 MATCH 词
+        raw_scores: dict[str, float] = {}
+        terms = explain.split_terms(q)
+        # v2.1.4：多词查询拆词后用 OR 组合——trigram 只能匹配**连续子串**，
+        # 整串短语（"目标设定 学习路径"）必然匹配不到；OR 语义是「任一词命中
+        # 即返回」，命中多少词由解释层如实说明，排序按命中词数 + 相关度。
+        # 单词查询保持原语义（整串短语，trigram 优势路径）。
+        fts_terms = [t for t in terms if len(t) >= 3]
+        can_use_fts = fts and tokenizer == "trigram" and terms and \
+            len(fts_terms) == len(terms)
+        if can_use_fts:
             try:
+                if len(terms) == 1:
+                    match_expr = '"%s"' % terms[0].replace('"', '""')
+                else:
+                    match_expr = " OR ".join(
+                        '"%s"' % t.replace('"', '""') for t in terms)
                 rows = conn.execute(
-                    """SELECT e.* FROM entries_fts f
+                    """SELECT e.*, bm25(entries_fts) AS _bm25 FROM entries_fts f
                        JOIN entries e ON e.id=f.id
                        WHERE entries_fts MATCH ?
-                       ORDER BY e.block LIMIT ?""",
-                    ('"%s"' % q.replace('"', '""'), limit),
+                       ORDER BY _bm25 LIMIT ?""",
+                    (match_expr, limit),
                 ).fetchall()
                 results = [dict(r) for r in rows]
                 mode = "trigram"
+                for r in results:
+                    v = r.get("_bm25")
+                    if isinstance(v, (int, float)):
+                        raw_scores[r["id"]] = float(v)
             except sqlite3.Error:
+                # bm25 不可用（老 SQLite）→ 退回按块号排序，不影响功能
                 results = []
         if not results:
-            # LIKE 兜底：任意长度（含 2 字中文词）、trigram 未命中或不可用时
-            like = "%{0}%".format(q.replace("%", "\\%").replace("_", "\\_"))
+            # LIKE 兜底：任意长度（含 2 字中文词）、trigram 未命中或不可用时。
+            # 多词 → 逐词 OR；多取一些再在 Python 里按相关性排——
+            # 否则按块号截断会切掉最相关的。
+            fetch = min(max(limit * 5, limit), 1000)
+            if len(terms) > 1:
+                where = " OR ".join(
+                    "body LIKE ? ESCAPE '\\'" for _ in terms)
+                args = ["%{0}%".format(t.replace("%", "\\%").replace("_", "\\_"))
+                        for t in terms]
+            else:
+                where = "body LIKE ? ESCAPE '\\'"
+                args = ["%{0}%".format(q.replace("%", "\\%").replace("_", "\\_"))]
             rows = conn.execute(
-                "SELECT * FROM entries WHERE body LIKE ? ESCAPE '\\' "
-                "ORDER BY block LIMIT ?",
-                (like, limit),
+                "SELECT * FROM entries WHERE %s ORDER BY block LIMIT ?" % where,
+                args + [fetch],
             ).fetchall()
             results = [dict(r) for r in rows]
             mode = mode if mode == "trigram" else "like"
-        # 只回传带来源标注的字段，正文截断
+        # 只回传带来源标注的字段 + 命中解释；正文按命中位置截片段
         out = []
         for r in results:
             body = r["body"]
-            out.append(
-                {
-                    "id": r["id"],
-                    "doc_id": r["doc_id"],
-                    "block": r["block"],
-                    "locator": r["locator"],
-                    "source_file": r["source_file"],
-                    "sha256": r["sha256"],
-                    "snippet": body[:200] + ("…" if len(body) > 200 else ""),
-                }
-            )
+            exp = explain.explain(body, q, match_mode=mode,
+                                  raw_score=raw_scores.get(r["id"]))
+            item = {
+                "id": r["id"],
+                "doc_id": r["doc_id"],
+                "block": r["block"],
+                "locator": r["locator"],
+                "source_file": r["source_file"],
+                "sha256": r["sha256"],
+                # 片段围绕命中位置（此前固定取块首 200 字，命中在第 300 字就看不见）
+                "snippet": exp["snippet"],
+                # ↓ 新增：为什么命中
+                "score": exp["score"],
+                "match_mode": exp["match_mode"],
+                "matched_terms": exp["matched_terms"],
+                "query_terms": exp["query_terms"],
+                "highlights": exp["highlights"],
+                "coverage": exp["coverage"],
+                "hit_count": exp["hit_count"],
+                "outside_hits": exp["outside_hits"],
+            }
+            out.append(item)
+        # 按相关性排序：命中词占比 → 原始分（bm25，越负越相关）→ 块号
+        out = explain.normalize_scores(out)
+        out.sort(key=lambda x: (-x.get("score", 0.0),
+                                x.get("raw_score", 0.0) if x.get("raw_score") is not None else 0.0,
+                                x.get("block", 0)))
+        out = out[:limit]
+        for item in out:
+            item.pop("raw_score", None)
         return {"ok": True, "mode": mode, "count": len(out), "results": out}
     finally:
         conn.close()
