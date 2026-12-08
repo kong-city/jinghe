@@ -1720,10 +1720,33 @@ def _ocr_one(src: str, outdir: str, force: bool) -> tuple[str, dict]:
 
 
 def _log_ocr_result(job: "Job", name: str, res: dict) -> None:
-    """把单件 OCR 结果写进任务日志（含置信度提示，线程安全由 Job.add 保证）。"""
+    """把单件 OCR 结果写进任务日志（含置信度提示，线程安全由 Job.add 保证）。
+
+    v2.1.0：质量报告（6 项指标验收 + 置信度分级）写进同一条日志，
+    前端 appendEvent 自动渲染——不新增 UI 组件、不动产物对账盘。
+    """
     if res.get("ok") and not res.get("skipped"):
-        job.add("log", "OCR 补充产物：%s（%s）" % (
-            Path(res["path"]).name, res.get("state", "")), raw="")
+        msg = "OCR 补充产物：%s（%s）" % (
+            Path(res["path"]).name, res.get("state", ""))
+        quality = res.get("quality") or {}
+        level = quality.get("confidence_level")
+        report = quality.get("report") or {}
+        bits = []
+        if level:
+            bits.append("置信度 %s" % level)
+        if report.get("可用"):
+            bits.append("质量%s" % report.get("结论", ""))
+            metrics = report.get("指标") or {}
+            if metrics.get("验收") == "未通过":
+                bad = [k for k in ("①控制字符/乱码", "②水印循环行", "⑥单字符碎片行")
+                       if isinstance(metrics.get(k), int) and metrics[k] > 0]
+                if bad:
+                    bits.append("关注项：" + "、".join(bad))
+        elif report.get("原因"):
+            bits.append("质量检查不可用（%s）" % report["原因"])
+        if bits:
+            msg += " · " + "，".join(bits)
+        job.add("log", msg, raw="")
     elif res.get("ok") and res.get("skipped"):
         pass   # 已有文本产物，无需补
     else:

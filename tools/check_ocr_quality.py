@@ -20,9 +20,26 @@ from pathlib import Path
 WATERMARK = re.compile(r"(?:www\s*\.\s*)?epubit|epu[bhil]?\s*\.\s*com", re.I)
 
 
-def check(text: str, expected_pages: int = 73) -> dict:
+# 通用 CIP 锚点线索：任何中文书都可能有，但不依赖特定书名。
+# 仅作「结构完整性」弱信号，缺失不判失败（不同书的 CIP 写法差异极大）。
+_GENERIC_ANCHOR_RE = re.compile(
+    r"(?:ISBN|CIP|出版社|版权所有|图书在版编目|责任编辑|印张|字数)", re.I)
+
+
+def check(text: str, expected_pages: int = 73,
+          anchors: list[str] | None = None) -> dict:
+    """检查 OCR 文本质量，返回 6 项指标 + 验收结论。
+
+    ``expected_pages``：期望页数。传 0 表示未知——此时第 4 项只报块数、
+    不参与验收判定（避免把书特定的 73 页套到所有 PDF 上误判）。
+    ``anchors``：关键锚点列表。None 表示使用旧版《软技能》锚点（CLI 向后兼容）；
+    传 [] 表示跳过第 5 项判定；运行时接入可传从文件名/CIP 提取的专名。
+    """
     lines = text.splitlines()
     total = len(text)
+    if anchors is None:
+        anchors = ["软技能", "代码之外的生存指南", "John Z. Sonmez",
+                   "王小刚", "人民邮电出版社", "Software Developer"]
 
     # 1. 控制字符/私用区
     bad = [(i, c) for i, l in enumerate(lines) for c in l
@@ -32,10 +49,11 @@ def check(text: str, expected_pages: int = 73) -> dict:
     wm_lines = [i for i, l in enumerate(lines)
                 if len(WATERMARK.findall(l)) > 3]
 
-    # 3. 中文可读性
+    # 3. 中文可读性：纯英文/数字文档没有中文字母，跳过该项判定
     cjk = sum(1 for c in text if "\u4e00" <= c <= "\u9fff")
     letters = sum(1 for c in text if c.isalpha())
     cjk_ratio = cjk / letters if letters else 0
+    cjk_applicable = cjk > 0
 
     # 4. 页数覆盖（OCR worker 用空行分隔页块）
     # 纯水印页（只有"异步社区 + www.epubit..."、无正文）被后处理正确删除，
@@ -44,10 +62,9 @@ def check(text: str, expected_pages: int = 73) -> dict:
     blocks = [b for b in all_blocks
               if len(re.sub(r"异步社区|www\.|epubit|\.com|\.cn|\s", "", b, flags=re.I)) >= 20]
 
-    # 5. 关键锚点（本书 CIP 页可对照文字）
-    anchors = ["软技能", "代码之外的生存指南", "John Z. Sonmez",
-               "王小刚", "人民邮电出版社", "Software Developer"]
-    found = [a for a in anchors if a.lower() in text.lower()]
+    # 5. 关键锚点：有 list 才判定；空列表跳过，不拿书特定词套所有文档
+    found = [a for a in anchors if a.lower() in text.lower()] if anchors else []
+    generic_anchor_hit = len(_GENERIC_ANCHOR_RE.findall(text[:6000])) > 0
 
     # 6. 单字符碎片行
     fragments = [i for i, l in enumerate(lines)
@@ -59,16 +76,23 @@ def check(text: str, expected_pages: int = 73) -> dict:
         "总行数": len(lines),
         "①控制字符/乱码": len(bad),
         "②水印循环行": len(wm_lines),
-        "③中文占比": round(cjk_ratio, 3),
-        "④页数覆盖": "%d/%d" % (len(blocks), expected_pages),
-        "⑤关键锚点": "%d/%d %s" % (len(found), len(anchors), found),
+        "③中文占比": round(cjk_ratio, 3) if cjk_applicable else "不适用（非中文文档）",
+        "④页数覆盖": ("%d/%d" % (len(blocks), expected_pages)
+                   if expected_pages > 0 else "%d（期望页数未知）" % len(blocks)),
+        "⑤关键锚点": ("%d/%d %s" % (len(found), len(anchors), found)
+                   if anchors else "未指定锚点（通用CIP线索：%s）"
+                   % ("有" if generic_anchor_hit else "无")),
         "⑥单字符碎片行": len(fragments),
     }
-    ok = (not bad and not wm_lines and cjk_ratio > 0.3
-          and len(blocks) >= expected_pages * 0.9
-          and len(found) >= len(anchors) - 1
-          and len(fragments) < 10)
-    result["验收"] = "通过" if ok else "未通过"
+    # 分项通过判定：不适用的项不参与，避免书特定指标误伤其它文档
+    checks = [not bad, not wm_lines, len(fragments) < 10]
+    if cjk_applicable:
+        checks.append(cjk_ratio > 0.3)
+    if expected_pages > 0:
+        checks.append(len(blocks) >= expected_pages * 0.9)
+    if anchors:
+        checks.append(len(found) >= len(anchors) - 1)
+    result["验收"] = "通过" if all(checks) else "未通过"
     if bad:
         result["乱码样本"] = repr(bad[:5])
     if wm_lines:

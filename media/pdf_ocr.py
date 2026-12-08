@@ -42,6 +42,7 @@ def _resource_dir() -> Path:
 
 _ROOT = _resource_dir()
 _WORKER = _ROOT / "tools" / "ocr_worker.py"
+_CHECKER = _ROOT / "tools" / "check_ocr_quality.py"
 _LOCALAPPDATA = os.environ.get("LOCALAPPDATA") or str(Path.home())
 _COMPONENT_DIR = Path(_LOCALAPPDATA) / "Jinghe" / "components"
 _VENV_PYTHON = _COMPONENT_DIR / "venv" / "Scripts" / "python.exe"
@@ -125,6 +126,47 @@ def _quality_hint(quality: dict) -> str:
     return "，".join(parts)
 
 
+def _quality_report(text: str, quality: dict) -> dict:
+    """动态加载 check_ocr_quality.py 做 6 项质量检查（不进 hiddenimports）。
+
+    checker 随 datas 打进 tools/，路径由 _resource_dir() 统一解析，
+    源码态/冻结态一致。任何异常都降级为「不可用 + 原因」，绝不阻断产物。
+    """
+    try:
+        import importlib.util
+        if not _CHECKER.is_file():
+            return {"可用": False, "原因": "质量检查脚本缺失"}
+        spec = importlib.util.spec_from_file_location(
+            "_jinghe_quality_checker", str(_CHECKER))
+        if not spec or not spec.loader:
+            return {"可用": False, "原因": "质量检查脚本加载失败"}
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        report = mod.check(
+            text,
+            expected_pages=int(quality.get("pages_ocr") or 0),
+            anchors=[])
+        return {
+            "可用": True,
+            "指标": report,
+            "结论": "需复核" if report.get("验收") != "通过" else "正常",
+        }
+    except Exception as exc:  # noqa: BLE001 - 质量增强，绝不影响 OCR 成功
+        return {"可用": False, "原因": str(exc)[:120]}
+
+
+def _confidence_level(avg) -> str:
+    """置信度分级：高/中/低/未知。只做标注，不改状态语义、不阻断产物。"""
+    if not isinstance(avg, (int, float)):
+        return "未知"
+    v = float(avg)
+    if v >= 0.85:
+        return "高"
+    if v >= 0.65:
+        return "中"
+    return "低（建议复核）"
+
+
 def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, dict]:
     """内部：返回 (文本, 状态文案, 质量字典)。失败抛异常。"""
     st = status()
@@ -154,11 +196,22 @@ def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, di
         if not text:
             raise RuntimeError("OCR 未识别出任何文字")
         quality = _read_quality(out_txt)
+        # v2.1.0：叠加泛化后的 6 项质量报告（书特定锚点/页数已泛化，
+        # 不套用《软技能》的 73 页与专名）。失败只写进 quality，
+        # 绝不阻断产物——沿用「诚实降级」语义。
+        if quality:
+            quality["report"] = _quality_report(text, quality)
+            quality["confidence_level"] = _confidence_level(
+                quality.get("avg_confidence"))
         state = "成功（OCR）"
         hint = _quality_hint(quality)
         if hint:
             state += "，" + hint
-        # 置信度字典随结果带出，供上层写入质量报告（不阻断产物）
+        if quality.get("report"):
+            verdict = quality["report"].get("验收", "")
+            if verdict:
+                state += "，质量%s" % verdict
+        # 置信度 + 质量报告随结果带出，供上层写入日志/UI（不阻断产物）
         return text, state, quality
     finally:
         import shutil
@@ -201,6 +254,19 @@ def ocr_pdf_to_md(pdf_path: str | Path, outdir: str | Path,
             low = quality.get("low_confidence_pages") or []
             if low:
                 header += ", low_pages=%s" % ",".join(str(p) for p in low[:8])
+            # v2.1.0：质量摘要随产物落盘（溯源注释一行，用户点开 md 即见）。
+            # 不新增 sidecar 文件，不污染 derived/ 产物计数（契约 §1.7）。
+            level = quality.get("confidence_level")
+            report = quality.get("report") or {}
+            if level:
+                header += ", confidence=%s" % level
+            if report.get("可用"):
+                metrics = report.get("指标") or {}
+                header += ", quality=%s" % metrics.get("验收", report.get("结论", "未知"))
+                header += ", gaiji=%s, wm=%s, shard=%s" % (
+                    metrics.get("①控制字符/乱码", "n/a"),
+                    metrics.get("②水印循环行", "n/a"),
+                    metrics.get("⑥单字符碎片行", "n/a"))
         header += " -->\n"
         md.write_text(header + "# %s\n\n%s\n" % (pdf.name, text), encoding="utf-8")
         return {"ok": True, "skipped": False, "path": str(md),
