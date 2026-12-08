@@ -1529,6 +1529,20 @@ select.text-input {
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .kb-rel-item:hover { background: #E4DCF5; border-color: #AFA9EC; }
+/* v2.2.0：跨文档引用反链。独立 class（不混用 kb-rel-* 语义），
+   视觉用蓝系与「同源块」区分——浅紫=本文档内，浅蓝=其它文档引用。 */
+.kb-backlink-head {
+  margin-top: 14px; padding-top: 10px; border-top: 1px solid #F1EFE8;
+  font-size: 12px; font-weight: 500; color: #1F6B8F;
+}
+.kb-backlink-item {
+  display: block; width: 100%; text-align: left;
+  border: 1px solid transparent; border-radius: 6px;
+  background: #E9F3F9; padding: 5px 7px; margin-bottom: 3px;
+  font-size: 12px; line-height: 1.5; color: #1B4F6B; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.kb-backlink-item:hover { background: #D6E9F4; border-color: #8FC1DC; }
 @media (max-width: 1000px) {
   .kb-workbench .kb-three-col { grid-template-columns: 1fr; }
   .kb-three-col .kb-col { max-height: 260px; }
@@ -2051,7 +2065,8 @@ html[data-theme="dark"] .tool-status,
 html[data-theme="dark"] .component-hint,
 html[data-theme="dark"] .manifest-status,
 html[data-theme="dark"] .manifest-status.has-gap,
-html[data-theme="dark"] .kb-rel-item {
+html[data-theme="dark"] .kb-rel-item,
+html[data-theme="dark"] .kb-backlink-item {
   background: var(--c-input-bg);
   border-color: var(--c-border);
   color: var(--c-text);

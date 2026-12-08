@@ -272,6 +272,9 @@ EN = {
     # v1.7.0：同源块反向引用（借鉴思源）
     "同源块": "Blocks from same source",
     "本文暂无其他块": "No other blocks in this document",
+    # v2.2.0：跨文档引用反链
+    "跨文档引用": "Cited by other documents",
+    "暂无其它文档引用此块": "No other document cites this block",
     "另有": "more",
     "块，可用检索定位": "blocks; use search to locate",
     # v1.7.0：主题切换（设置页）

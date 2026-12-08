@@ -3501,6 +3501,38 @@
         el.kbSource.appendChild(more);
       }
     }
+
+    // v2.2.0：跨文档引用反链——「这段话被哪些其它文档引用过」。
+    // 数据随 /api/kb/browse 一并返回（item.cited_by），前端不再另发请求：
+    // 守住 test_v164_i18n 的「本轮不引入新 API 路径」守护。
+    var cited = item.cited_by || [];
+    var blHead = document.createElement("div");
+    // 用独立 class：kb-rel-head 是「同源块」专用语义（测试按该 class 计数），
+    // 反链复用会污染既有断言。
+    blHead.className = "kb-backlink-head";
+    blHead.textContent = tr("跨文档引用") + " · " + cited.length;
+    el.kbSource.appendChild(blHead);
+    if (!cited.length) {
+      var blNone = document.createElement("div");
+      blNone.className = "hint";
+      blNone.textContent = tr("暂无其它文档引用此块");
+      el.kbSource.appendChild(blNone);
+    } else {
+      cited.slice(0, 20).forEach(function (it) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "kb-backlink-item";
+        btn.textContent = "(" + (it.doc_id || "") + "#" + (it.block || "") + ") " +
+                          (it.snippet || it.locator || "");
+        btn.title = (it.source_file || "") + "\n" + (it.snippet || "");
+        btn.addEventListener("click", function () {
+          kbView.activeId = it.id;
+          renderKbBlocks();
+          renderKbSource();
+        });
+        el.kbSource.appendChild(btn);
+      });
+    }
   }
 
   function renderKbThreeCol(items, docs, mode) {

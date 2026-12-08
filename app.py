@@ -69,6 +69,7 @@ import refine  # S7：精读提纯 / 修订增修（可插拔后端，独立后�
 import backend  # S7b：可插拔大模型后端适配层（Local ollama / Cloud 兼容端点）
 import self_update  # v0.4.8：自更新（查版本 → 下载 → 替换运行中的程序并重启）
 import kb  # S9：阶段 4 知识库（独立后处理层，冻结内核 / SPEC 零改动）
+import backlinks  # v2.2.0：知识库引用反链（只读查询，独立模块，零侵入 kb.py）
 import components  # S10：设置页可选组件安装（ffmpeg / whisper / yt-dlp）
 import pdf_ocr  # 可选 OCR 增强：扫描件 PDF 图片页识别（独立后处理层）
 import pdf_layout  # PDF 版面后处理：断行重连 + 目录层级还原（独立后处理层，不改冻结内核）
@@ -1859,6 +1860,23 @@ def _pdf_layout_sources(job: "Job") -> list[tuple[Path, Path]]:
     return sources
 
 
+def _attach_cited_by(kb_dir, results: list) -> None:
+    """给块列表标注「被哪些其它文档引用」（v2.2.0，就地修改 items）。
+
+    一次查询取回整库引用关系，再按块 id 索引——避免逐块查询（N+1）。
+    纯只读，不改库、不写文件。
+    """
+    if not results:
+        return
+    ids = [str((r or {}).get("id") or "") for r in results if isinstance(r, dict)]
+    ids = [i for i in ids if i]
+    mapping = backlinks.backlinks_map(kb_dir, ids)
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        r["cited_by"] = mapping.get(str(r.get("id") or ""), [])
+
+
 def _pdf_layout_postprocess(job: "Job") -> None:
     """对 PDF 产物做「断行重连 + 目录层级还原」，产出独立 md 到 derived/。
 
@@ -3119,13 +3137,20 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/kb/browse":
                 # v1.6.3：块浏览（只读）——思源式三栏展示的数据源。
+                # v2.2.0：顺带标注每个块被多少其它文档引用（cited_by），
+                # 前端不另发请求——守住「不引入新 API 路径」的守护契约。
                 qs = parse_qs(parsed.query)
                 try:
                     limit = min(int((qs.get("limit") or ["200"])[0]), 500)
                 except (TypeError, ValueError):
                     limit = 200
-                self._send_json(kb.browse(KB_DIR, limit=limit,
-                                          doc_id=(qs.get("doc_id") or [""])[0]))
+                res = kb.browse(KB_DIR, limit=limit,
+                                doc_id=(qs.get("doc_id") or [""])[0])
+                try:
+                    _attach_cited_by(KB_DIR, res.get("results") or [])
+                except Exception:
+                    pass  # 反链是增强，失败不影响浏览
+                self._send_json(res)
                 return
             if path == "/api/components/status":
                 # S10：安装进度轮询（since 增量事件，仿自更新的事件队列）
@@ -3491,10 +3516,16 @@ class Handler(BaseHTTPRequestHandler):
                 ))
             elif path == "/api/kb/query":
                 # S9：关键词检索（trigram 主 / LIKE 降级，结果带来源标注）
-                self._send_json(kb.query(
+                # v2.2.0：同样附带 cited_by（检索结果也要能看反链）
+                res = kb.query(
                     KB_DIR, str(data.get("q") or "").strip(),
                     limit=min(int(data.get("limit") or 20), 100),
-                ))
+                )
+                try:
+                    _attach_cited_by(KB_DIR, res.get("results") or [])
+                except Exception:
+                    pass  # 反链是增强，失败不影响检索
+                self._send_json(res)
             elif path == "/api/kb/open-source":
                 # S9：回跳原文位置（路径围栏）
                 # v1.3.10：补上「最后一跳」——原来只解析坐标、**不执行打开**，
