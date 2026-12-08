@@ -42,6 +42,33 @@ def ensure_derived(outdir) -> Path:
     return path
 
 
+def refine_output_dir(md_path) -> Path:
+    """提纯产物应落盘的目录——**阶段 1 产物区的 md 必须写 derived/**。
+
+    v2.1.6 修复：一键流水线过去把提纯产物写到 ``src.parent``（即
+    ``out/md/``），**污染了冻结对账盘**——实测 ``frozen_unchanged()``
+    返回 False（md_count 1→2），「阶段 1 提了多少」的件数字不再可信。
+
+    判定「阶段 1 产物区」用**产物根的真实特征**（根下存在 INDEX.md /
+    MERGED.md / provenance.json / run.log 等冻结产物），而不是「父目录下
+    也有 md/」——后者对 ``out/md`` 恒真（parent.parent/"md" 就是 parent
+    自己），会把任何名为 md 的目录误判成产物区。
+
+    非阶段 1 场景（订阅的临时目录等）保持 ``src.parent``，既有语义不变。
+    """
+    src = Path(md_path)
+    parent = src.parent
+    try:
+        if parent.name == "md":
+            root = parent.parent
+            if any((root / name).exists() for name in FROZEN_ARTIFACTS
+                   if name != "md"):
+                return ensure_derived(root)
+    except OSError:
+        pass
+    return parent
+
+
 def _resolve_frozen_root(outdir) -> Path:
     """把传入路径解析为**产物根**（含 md/ 与 INDEX.md 的那一层）。
 

@@ -1246,7 +1246,9 @@ def _pipeline_finish(outdir: str, refine: bool = True,
                 to_ingest.append(md)
                 continue
             try:
-                p = default_iterate_fn(md, 1)
+                # v2.1.6：显式传产物根，提纯产物落 out/derived/——
+                # 过去落 src.parent（即 out/md/），污染了冻结对账盘。
+                p = default_iterate_fn(md, 1, outdir=root)
                 refined.append(str(p))
                 to_ingest.append(p)
             except Exception as exc:  # noqa: BLE001 - 提纯失败降级回原文

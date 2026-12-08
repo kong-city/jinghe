@@ -82,7 +82,7 @@ REFINE_SUFFIX = ".refine.md"
 REVISE_SUFFIX = ".revise.md"
 
 
-def default_iterate_fn(md_path: Path, rounds: int = 1) -> Path:
+def default_iterate_fn(md_path: Path, rounds: int = 1, outdir=None) -> Path:
     """默认提纯器：抽取式核心提取（TF-ICF + TextRank + MMR）+ 可选多轮迭代。
 
     v1.3.10 新增。此前 ``iterate_fn`` / ``refine_rounds`` 一路透传到
@@ -121,7 +121,15 @@ def default_iterate_fn(md_path: Path, rounds: int = 1) -> Path:
     md_text, doc_id = _extract.render_md(src, result, meta)
     if int(rounds or 1) > 1:
         md_text = _iterate.render_rounds(md_text, result)
-    target = src.parent / (doc_id + REFINE_SUFFIX)
+    # v2.1.6：阶段 1 产物区的 md 必须写到 derived/——写 src.parent 会把
+    # 提纯产物混进冻结对账盘（out/md 的件数字被污染）。调用方知道产物根
+    # 时显式传 outdir（最可靠）；否则由 media_runtime 启发式判定，
+    # 非阶段 1 场景（订阅临时目录等）保持 src.parent。
+    if outdir is not None:
+        target_dir = media_runtime.ensure_derived(outdir)
+    else:
+        target_dir = media_runtime.refine_output_dir(src)
+    target = target_dir / (doc_id + REFINE_SUFFIX)
     target.write_text(md_text, encoding="utf-8")
     return target
 
