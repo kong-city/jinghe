@@ -269,6 +269,9 @@ EN = {
     "当前版本不识别该格式，会被跳过": "Format not recognized in this version; will be skipped",
     "注意": "note",
     "诊断": "Diagnosis",
+    # v2.1.2：提纯目录
+    "提纯目录": "Refinement outline",
+    "条": "items",
     # v1.7.0：同源块反向引用（借鉴思源）
     "同源块": "Blocks from same source",
     "本文暂无其他块": "No other blocks in this document",

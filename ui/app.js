@@ -152,6 +152,7 @@
     refineResult: $("refineResult"),
     refineResultPath: $("refineResultPath"),
     refinePreview: $("refinePreview"),
+    refineToc: $("refineToc"),
     btnOpenRefine: $("btnOpenRefine"),
     btnSendToRevise: $("btnSendToRevise"),
     reviseCap: $("reviseCap"),
@@ -2769,11 +2770,73 @@
         api("/api/refine/artifact?path=" + encodeURIComponent(output), undefined, 8000)
           .then(function (r) {
             if (el.refinePreview) el.refinePreview.textContent = (r && r.ok) ? r.text : "（无法读取预览，请打开产物查看）";
+            renderRefineToc(r && r.toc);
           }).catch(function () { if (el.refinePreview) el.refinePreview.textContent = "（无法读取预览）"; });
         el.refineResult.dataset.path = output;
         el.refineResult.hidden = false;
       }
     }
+  }
+
+  // v2.1.2：提纯目录渲染——核心知识点导航（按关键词聚类），点击定位到预览对应行。
+  // 数据随 /api/refine/artifact 顺带返回（r.toc），前端零额外请求。
+  function renderRefineToc(data) {
+    var box = el.refineToc;
+    if (!box) return;
+    box.textContent = "";
+    if (!data || data.mode !== "toc" || !data.count) {
+      box.hidden = true;
+      return;
+    }
+    var head = document.createElement("div");
+    head.className = "refine-toc-head";
+    head.textContent = tr("提纯目录") + " · " + data.count + " " + tr("条");
+    box.appendChild(head);
+    (data.groups || []).forEach(function (g) {
+      var gEl = document.createElement("div");
+      gEl.className = "refine-toc-group";
+      var gName = document.createElement("div");
+      gName.className = "refine-toc-key";
+      gName.textContent = g.keyword + " (" + g.count + ")";
+      gEl.appendChild(gName);
+      (g.items || []).forEach(function (it) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "refine-toc-item";
+        var label = it.text || "";
+        if (label.length > 48) label = label.slice(0, 48) + "…";
+        btn.textContent = (it.score != null ? "[" + it.score.toFixed(2) + "] " : "") + label;
+        btn.title = it.text || "";
+        btn.addEventListener("click", function () { jumpRefinePreview(it.line); });
+        gEl.appendChild(btn);
+      });
+      box.appendChild(gEl);
+    });
+    box.hidden = false;
+  }
+
+  // 在预览框里滚动到指定行（1 基）。
+  function jumpRefinePreview(line) {
+    var pre = el.refinePreview;
+    if (!pre || !line || line < 1) return;
+    var text = pre.textContent || "";
+    var lines = text.split("\n");
+    var target = Math.min(line, lines.length) - 1;
+    var head = lines.slice(0, target).join("\n").length;
+    var ratio = text.length ? head / text.length : 0;
+    pre.scrollTop = Math.max(0, pre.scrollHeight * ratio - pre.clientHeight / 3);
+    // 选中所处行，便于阅读定位
+    try {
+      var range = document.createRange();
+      var node = pre.firstChild;
+      if (node && node.nodeType === 3) {
+        var upto = lines.slice(0, target).join("\n").length + 1;
+        range.setStart(node, Math.min(upto, node.length));
+        range.setEnd(node, Math.min(upto + (lines[target] || "").length, node.length));
+      }
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch (e) { /* 选区失败不影响滚动定位 */ }
   }
 
   function pickRefineSource(isRevise) {

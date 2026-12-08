@@ -2076,3 +2076,36 @@ html[data-theme="dark"] .component-progress-track,
 html[data-theme="dark"] .update-progress-track { background: #2B3036; }
 html[data-theme="dark"] .toast.is-err { background: #3A2424; border-color: #6B3E3E; color: #E8B4B4; }
 html[data-theme="dark"] .cmd-item.is-active .cmd-icon { background: #2F5C86; color: #FFFFFF; }
+
+/* v2.1.2：提纯目录（核心知识点导航）。按关键词聚类，点击定位到预览对应行。 */
+.refine-toc {
+  margin: 8px 0 10px; padding: 8px 10px;
+  border: 1px solid #E7E4DA; border-radius: 8px;
+  background: #FAF9F5; max-height: 220px; overflow: auto;
+}
+.refine-toc-head {
+  font-size: 12px; font-weight: 600; color: #5B4A8A; margin-bottom: 6px;
+}
+.refine-toc-group { margin-bottom: 6px; }
+.refine-toc-key {
+  font-size: 11px; color: #7A7466; margin: 4px 0 2px;
+}
+.refine-toc-item {
+  display: block; width: 100%; text-align: left;
+  border: 1px solid transparent; border-radius: 5px;
+  background: transparent; padding: 3px 6px; margin-bottom: 1px;
+  font-size: 12px; line-height: 1.5; color: #3C3A33; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.refine-toc-item:hover { background: #F0ECF8; border-color: #CFC7EC; }
+html[data-theme="dark"] .refine-toc {
+  background: var(--c-input-bg); border-color: var(--c-border);
+}
+html[data-theme="dark"] .refine-toc-head { color: #B7A8E0; }
+html[data-theme="dark"] .refine-toc-key { color: var(--c-text-muted, #9A968C); }
+html[data-theme="dark"] .refine-toc-item {
+  background: transparent; color: var(--c-text); border-color: transparent;
+}
+html[data-theme="dark"] .refine-toc-item:hover {
+  background: var(--c-surface-2, #2A2D33); border-color: var(--c-border);
+}

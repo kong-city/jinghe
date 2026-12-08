@@ -70,6 +70,7 @@ import backend  # S7b：可插拔大模型后端适配层（Local ollama / Cloud
 import self_update  # v0.4.8：自更新（查版本 → 下载 → 替换运行中的程序并重启）
 import kb  # S9：阶段 4 知识库（独立后处理层，冻结内核 / SPEC 零改动）
 import backlinks  # v2.2.0：知识库引用反链（只读查询，独立模块，零侵入 kb.py）
+import toc  # v2.1.2：提纯产物目录（核心知识点导航，独立模块，只读）
 import components  # S10：设置页可选组件安装（ffmpeg / whisper / yt-dlp）
 import pdf_ocr  # 可选 OCR 增强：扫描件 PDF 图片页识别（独立后处理层）
 import pdf_layout  # PDF 版面后处理：断行重连 + 目录层级还原（独立后处理层，不改冻结内核）
@@ -1858,6 +1859,20 @@ def _pdf_layout_sources(job: "Job") -> list[tuple[Path, Path]]:
             if matches:
                 sources.append((sorted(matches)[0], pdf))
     return sources
+
+
+def _refine_toc(text: str, target: Path) -> dict:
+    """提纯产物目录（v2.1.2）：核心知识点导航，按关键词聚类。
+
+    纯后处理层只读计算，异常一律降级为「无目录」——绝不影响产物预览。
+    """
+    empty = {"ok": True, "mode": "none", "count": 0, "groups": [], "points": []}
+    try:
+        if target.suffix.lower() != ".md":
+            return empty
+        return toc.build_toc(text)
+    except Exception:
+        return empty
 
 
 def _attach_cited_by(kb_dir, results: list) -> None:
@@ -3806,7 +3821,7 @@ class Handler(BaseHTTPRequestHandler):
             text = target.read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             return {"ok": False, "error": "读取产物失败"}
-        return {"ok": True, "path": str(target), "text": text}
+        return {"ok": True, "path": str(target), "text": text, "toc": _refine_toc(text, target)}
 
     def _api_refine_open(self, raw: str) -> dict:
         """S7d：打开 derived/ 内的精读/修订产物；与 /api/open 白名单互不干扰。"""
