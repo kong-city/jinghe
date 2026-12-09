@@ -37,6 +37,20 @@ __version__ = "0.3.0"
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# v2.1.7：页级并发数通过线程局部变量透传给 worker。
+# 不用函数参数传递——``_ocr_pdf_raw`` 的签名被既有测试以 2 参 mock 覆盖
+# （test_v172 / test_v211），加参数会破那些断言；用 local 传递则
+# ``_ocr_pdf_raw`` 的调用形态保持逐字不变。
+_JOBS = threading.local()
+
+
+def _current_jobs() -> int:
+    """当前线程的页级并发数（默认 1 = 串行，与旧版行为一致）。"""
+    try:
+        return max(1, int(getattr(_JOBS, "jobs", 1) or 1))
+    except (TypeError, ValueError):
+        return 1
+
 
 def _resource_dir() -> Path:
     """打包后资源在 sys._MEIPASS（worker 随 datas 打进 tools/），源码态用项目根。"""
@@ -261,6 +275,10 @@ def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, di
         cmd = [_find_interpreter(), str(_WORKER), str(pdf), str(out_txt)]
         if max_pages > 0:
             cmd.extend(["--max-pages", str(max_pages)])
+        # v2.1.7：页级并发（worker 内进程池）。不传 = 串行（旧行为）。
+        jobs = _current_jobs()
+        if jobs > 1:
+            cmd.extend(["--jobs", str(jobs)])
         r = subprocess.run(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", timeout=900,
@@ -310,12 +328,16 @@ def ocr_pdf(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str]:
 
 
 def ocr_pdf_to_md(pdf_path: str | Path, outdir: str | Path,
-                  force: bool = False, max_pages: int = 0) -> dict:
+                  force: bool = False, max_pages: int = 0,
+                  jobs: int = 1) -> dict:
     """OCR 指定 PDF 并把结果写成 outdir 下的同名 md。
 
     force=False（默认）：已有 >40 字且非「需先 OCR」的产物时跳过，保持旧行为。
     force=True：忽略已有产物强制重跑——用于 provenance 标记为 CID 降级 /
     疑似扫描件但内核仍产出疑似乱码的件；此时即使已有产物也以 OCR 结果覆盖。
+
+    jobs（v2.1.7）：页级并发数（>1 时 worker 内起进程池并行 OCR 各页）。
+    默认 1 = 串行，行为与旧版逐字一致；并行不可用时 worker 自动退回串行。
 
     返回值在 v1.5.0 的 ok/skipped/path/state/chars 基础上新增 quality 字段。
     """
@@ -330,7 +352,14 @@ def ocr_pdf_to_md(pdf_path: str | Path, outdir: str | Path,
                         "state": "已有文本产物", "chars": len(existing),
                         "quality": {}}
 
-        text, state, quality = _ocr_pdf_raw(pdf, max_pages)
+        # v2.1.7：页级并发数经线程局部透传——``_ocr_pdf_raw`` 的调用形态
+        # 保持 2 个位置参数不变（既有测试以 2 参 mock 覆盖它）。
+        prev_jobs = getattr(_JOBS, "jobs", None)
+        _JOBS.jobs = max(1, int(jobs or 1))
+        try:
+            text, state, quality = _ocr_pdf_raw(pdf, max_pages)
+        finally:
+            _JOBS.jobs = prev_jobs
         out.mkdir(parents=True, exist_ok=True)
         # 溯源注释：标记这是 OCR 后处理产物（含质量信息），不写冻结对账盘
         header = "<!-- ocr: engine=rapidocr-onnxruntime"

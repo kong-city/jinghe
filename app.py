@@ -73,6 +73,7 @@ import backlinks  # v2.2.0：知识库引用反链（只读查询，独立模块
 import toc  # v2.1.2：提纯产物目录（核心知识点导航，独立模块，只读）
 import components  # S10：设置页可选组件安装（ffmpeg / whisper / yt-dlp）
 import pdf_ocr  # 可选 OCR 增强：扫描件 PDF 图片页识别（独立后处理层）
+import ocr_schedule  # v2.1.7：OCR 两级并发调度（文件级 × 页级，纯逻辑）
 import pdf_layout  # PDF 版面后处理：断行重连 + 目录层级还原（独立后处理层，不改冻结内核）
 import subscription_store  # S12a：订阅注册表（落盘，含 last_seen 指纹）
 import channel_discovery  # S12a：频道发现（yt-dlp flat-playlist，只枚举不下载）
@@ -981,6 +982,9 @@ class Job:
 
 _JOB: Job | None = None
 _JOB_LOCK = threading.Lock()
+# v2.1.7：OCR 页级并发数（线程局部）——由调度器算出后写入，
+# 供 _ocr_one 透传给 pdf_ocr（不能改 _ocr_one 的位置参数）。
+_OCR_JOBS = threading.local()
 _LAST_INPUT = ""
 _LAST_INPUTS: list[str] = []
 _LAST_OUTDIR = ""
@@ -1771,11 +1775,38 @@ def _ocr_parallel_limit(paths: list[str]) -> int:
     return max(1, min(cores, 4, len(paths)))
 
 
+def _ocr_page_hint(pdfs: list[str]) -> int:
+    """估算待 OCR 文件的页数（用于决定页级并发是否划算）。
+
+    只读 PDF 的页数目录（不渲染、不 OCR），代价极小；读不到就返回 0
+    （未知）——调度器对未知页数按"预算给满"处理，同样安全。
+    """
+    try:
+        import fitz  # pymupdf（可选组件，可能未安装）
+    except Exception:
+        return 0
+    best = 0
+    for src in pdfs[:4]:  # 抽样前几个即可，不必全扫
+        try:
+            with fitz.open(src) as doc:
+                best = max(best, int(doc.page_count))
+        except Exception:
+            continue
+    return best
+
+
 def _ocr_one(src: str, outdir: str, force: bool) -> tuple[str, dict]:
-    """单文件 OCR 包装：返回 (源文件名, 结果 dict)，异常也转成 dict 不外抛。"""
+    """单文件 OCR 包装：返回 (源文件名, 结果 dict)，异常也转成 dict 不外抛。
+
+    v2.1.7：页级并发数经**线程局部**传入（``_OCR_JOBS``）——
+    不能给本函数加第 4 个位置参数（既有断言锁死了调用字面量
+    ``_ocr_one(src, job.outdir, force)``）。
+    """
     name = Path(src).name
     try:
-        return name, pdf_ocr.ocr_pdf_to_md(src, outdir, force=force)
+        jobs = getattr(_OCR_JOBS, "jobs", 1)
+        return name, pdf_ocr.ocr_pdf_to_md(src, outdir, force=force,
+                                            jobs=jobs)
     except Exception as exc:  # noqa: BLE001 - 单件失败不能拖垮整批
         return name, {"ok": False, "error": str(exc)}
 
@@ -2050,7 +2081,16 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
                     pdfs = [str(s) for s in list(job.inputs or [])
                             if str(s).lower().endswith(".pdf")]
                     if pdfs:
-                        limit = _ocr_parallel_limit(pdfs)
+                        # v2.1.7：两级并发调度——文件级（线程池，每路一个
+                        # worker 子进程）× 页级（worker 内进程池）。
+                        # 两者是**乘法**关系，必须在总预算内分配，否则
+                        # 4 文件 × 4 页进程 = 16 个进程（每个还带一份
+                        # OCR 模型）会把机器打爆。
+                        page_hint = _ocr_page_hint(pdfs)
+                        plan = ocr_schedule.plan_parallel(
+                            file_count=len(pdfs), page_count=page_hint)
+                        limit = plan["file_workers"]
+                        _OCR_JOBS.jobs = plan["page_workers"]
                         tasks = [(src, Path(src).name in degraded) for src in pdfs]
                         if limit == 1:
                             for src, force in tasks:
@@ -2065,8 +2105,9 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
                                 for fut in concurrent.futures.as_completed(futures):
                                     name, res = fut.result()
                                     _log_ocr_result(job, name, res)
-                        job.add("log", "OCR 完成：%d 个 PDF，并发 %d 路" % (
-                            len(pdfs), limit), raw="")
+                        job.add("log", "OCR 完成：%d 个 PDF，文件级并发 %d 路 · 页级并发 %d 进程"
+                                % (len(pdfs), plan["file_workers"],
+                                   plan["page_workers"]), raw="")
                 else:
                     # 组件不可用：只对降级的 PDF 输出诊断（空集合时静默）
                     if degraded:

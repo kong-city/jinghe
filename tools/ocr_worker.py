@@ -31,6 +31,179 @@ from pathlib import Path
 # 低置信页阈值：低于此平均分的页会被计数，仅用于提示，不阻断产物。
 _LOW_CONF_PAGE = 0.60
 _SIDECAR_SUFFIX = ".meta.json"
+# v2.1.7：页级进度旁车（与质量旁车同目录、同命名法）
+_PROGRESS_SUFFIX = ".progress.json"
+
+# v2.1.7：页级并行时**每个子进程各自懒加载**一份 OCR 引擎。
+# 引擎实例不可跨进程共享，模型加载有固定开销（每进程一次），
+# 所以用模块级缓存——本进程第一次用到时才建，之后复用。
+_PROC_ENGINE = None
+
+
+def _proc_engine():
+    """子进程内的 OCR 引擎（懒加载，每进程一份）。"""
+    global _PROC_ENGINE
+    if _PROC_ENGINE is None:
+        from rapidocr_onnxruntime import RapidOCR
+        _PROC_ENGINE = RapidOCR()
+    return _PROC_ENGINE
+
+
+def _ocr_chunk(payload):
+    """子进程任务：OCR 一批页，返回 ``[(页下标, 文本, 置信度, 行数, 错误), ...]``。
+
+    形如 ``(pdf_path, [页下标...])``。每个子进程自己打开 PDF、自己渲染，
+    因此**不需要跨进程传图片字节**（大页 PNG 有几百 KB～1MB，IPC 很贵）。
+    单页失败不影响其它页——错误如实带回去，由父进程汇总。
+    """
+    pdf_path, indices = payload
+    import fitz
+    engine = _proc_engine()
+    out = []
+    doc = fitz.open(pdf_path)
+    try:
+        for i in indices:
+            try:
+                page = doc.load_page(i)
+                # 2x 缩放（约 144dpi），文字清晰且内存可控
+                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                img_bytes = pix.tobytes("png")
+                # 大文件逐页释放像素缓冲：pix 常驻会随页数线性推高内存峰值
+                del pix
+                result, _ = engine(img_bytes)
+                del img_bytes
+                lines = []
+                conf, nlines = _confidence_of(result)
+                if result:
+                    lines = [item[1] for item in result
+                             if isinstance(item, (list, tuple))
+                             and len(item) >= 2 and item[1]]
+                out.append((i, "\n".join(lines), conf, nlines, ""))
+            except Exception as exc:  # noqa: BLE001 - 单页失败不拖垮整批
+                out.append((i, "", 0.0, 0,
+                            "%s: %s" % (type(exc).__name__, exc)))
+    finally:
+        doc.close()
+    return out
+
+
+def _split_chunks(indices: list[int], workers: int) -> list[list[int]]:
+    """把页号切成 ``workers`` 份（连续块，页数相差不超过 1）。
+
+    连续而非轮转：同一进程处理相邻页，PDF 内部对象访问局部性更好。
+    均分（余数摊给前几块）而非「每块 ceil」：后者会分出 [4,4,2] 这类
+    明显不均的块——OCR 每页耗时相近，块不均直接变成进程空转。
+    """
+    n = max(1, min(int(workers), len(indices)))
+    if n == 1:
+        return [list(indices)]
+    base, extra = divmod(len(indices), n)
+    groups: list[list[int]] = []
+    pos = 0
+    for i in range(n):
+        size = base + (1 if i < extra else 0)
+        groups.append(indices[pos:pos + size])
+        pos += size
+    return groups
+
+
+def _write_progress(path, page: int, total: int) -> None:
+    """写页级进度旁车（原子替换；失败静默——进度只是锦上添花）。"""
+    if not path:
+        return
+    try:
+        tmp = Path(str(path) + ".tmp")
+        tmp.write_text(json.dumps({"page": page, "total": total}),
+                       encoding="utf-8")
+        import os
+        os.replace(str(tmp), str(path))
+    except Exception:
+        pass
+
+
+def _merge_page_results(limit: int, results: dict) -> tuple[list[str], list[dict],
+                                                            list[dict]]:
+    """按页号归并逐页结果，返回 ``(逐页文本, 逐页统计, 逐页错误)``。
+
+    并行返回的顺序**不保证**，必须按页号落位——否则正文与页边界会错位。
+    空页也要占位（文本为空串），否则后续按 enumerate 取页号会整体前移。
+
+    v2.1.7 起按页号严格对齐（此前空页不 append，导致其后各页页号前移一位）。
+    """
+    chunks: list[str] = []
+    stats: list[dict] = []
+    errors: list[dict] = []
+    for idx in range(limit):
+        entry = results.get(idx)
+        if entry is None:
+            chunks.append("")
+            stats.append({"page": idx + 1, "confidence": 0.0,
+                          "lines": 0, "low": False})
+            continue
+        text, conf, nlines = entry[0], entry[1], entry[2]
+        # 错误在第 4 位（text, conf, nlines, error）
+        if len(entry) > 3 and entry[3]:
+            errors.append({"page": idx + 1, "error": entry[3]})
+        chunks.append(text)
+        stats.append({"page": idx + 1, "confidence": conf,
+                      "lines": nlines,
+                      "low": bool(nlines and conf < _LOW_CONF_PAGE)})
+    return chunks, stats, errors
+
+
+def _ocr_pages(pdf_path: str, limit: int, jobs: int,
+               progress_path=None) -> tuple[list[str], list[dict], list[dict]]:
+    """跑完 ``limit`` 页，返回 ``(逐页文本, 逐页统计, 逐页错误)``。
+
+    v2.1.7：``jobs > 1`` 时用**进程池**做页级并行（页与页之间完全独立，
+    是天然并行点）；任何一环不可用（进程起不来 / 模型加载失败 / 子进程
+    导入失败）都**自动退回串行**——并行是加速手段，不是必需条件。
+    """
+    indices = list(range(limit))
+    errors: list[dict] = []
+
+    if jobs > 1 and len(indices) > 1:
+        try:
+            import concurrent.futures as cf
+            groups = _split_chunks(indices, jobs)
+            results: dict[int, tuple] = {}
+            with cf.ProcessPoolExecutor(max_workers=len(groups)) as pool:
+                for part in pool.map(_ocr_chunk,
+                                     [(pdf_path, g) for g in groups]):
+                    for row in part:
+                        results[row[0]] = row[1:]
+            chunks, stats, page_errors = _merge_page_results(limit, results)
+            _write_progress(progress_path, limit, limit)
+            return chunks, stats, page_errors + errors
+        except Exception as exc:  # noqa: BLE001 - 并行不可用就退回串行
+            errors.append({"page": 0,
+                           "error": "页级并行不可用，已退回串行：%s" % exc})
+
+    # 串行路径（默认行为，与旧版逐字一致）
+    import fitz
+    from rapidocr_onnxruntime import RapidOCR
+    engine = RapidOCR()
+    doc = fitz.open(pdf_path)
+    results = {}
+    try:
+        for i in indices:
+            page = doc.load_page(i)
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+            img_bytes = pix.tobytes("png")
+            del pix
+            result, _ = engine(img_bytes)
+            del img_bytes
+            lines = []
+            conf, nlines = _confidence_of(result)
+            if result:
+                lines = [item[1] for item in result
+                         if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1]]
+            results[i] = ("\n".join(lines), conf, nlines)
+            _write_progress(progress_path, i + 1, limit)
+    finally:
+        doc.close()
+    chunks, stats, page_errors = _merge_page_results(limit, results)
+    return chunks, stats, page_errors + errors
 
 
 def _load_cleaner():
@@ -75,7 +248,8 @@ def _confidence_of(result) -> tuple[float, int]:
 
 def main() -> int:
     if len(sys.argv) < 3:
-        print("用法: ocr_worker.py <pdf> <out.txt> [--max-pages N]", file=sys.stderr)
+        print("用法: ocr_worker.py <pdf> <out.txt> [--max-pages N] [--jobs N]",
+              file=sys.stderr)
         return 2
     pdf = Path(sys.argv[1])
     out = Path(sys.argv[2])
@@ -85,6 +259,13 @@ def main() -> int:
             max_pages = int(sys.argv[sys.argv.index("--max-pages") + 1])
         except (ValueError, IndexError):
             pass
+    # v2.1.7：页级并发数（1 = 串行，与旧版行为完全一致）
+    jobs = 1
+    if "--jobs" in sys.argv:
+        try:
+            jobs = max(1, int(sys.argv[sys.argv.index("--jobs") + 1]))
+        except (ValueError, IndexError):
+            jobs = 1
     if not pdf.is_file():
         print("PDF 不存在：%s" % pdf, file=sys.stderr)
         return 2
@@ -102,35 +283,14 @@ def main() -> int:
 
     try:
         cleaner = _load_cleaner()
-        engine = RapidOCR()
         doc = fitz.open(str(pdf))
         total = doc.page_count
         limit = min(total, max_pages) if max_pages > 0 else total
-        chunks: list[str] = []
-        page_stats: list[dict] = []
-        for i in range(limit):
-            page = doc.load_page(i)
-            # 2x 缩放（约 144dpi），文字清晰且内存可控
-            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-            img_bytes = pix.tobytes("png")
-            # 大文件逐页释放像素缓冲：pix 常驻会随页数线性推高内存峰值
-            del pix
-            result, _ = engine(img_bytes)
-            del img_bytes
-            lines = []
-            conf, nlines = _confidence_of(result)
-            if result:
-                lines = [item[1] for item in result
-                         if isinstance(item, (list, tuple)) and len(item) >= 2 and item[1]]
-            if lines:
-                chunks.append("\n".join(lines))
-            page_stats.append({
-                "page": i + 1,
-                "confidence": conf,
-                "lines": nlines,
-                "low": bool(nlines and conf < _LOW_CONF_PAGE),
-            })
         doc.close()
+        # v2.1.7：页级并行（jobs>1 时走进程池；不可用自动退回串行）
+        progress_path = Path(str(out) + _PROGRESS_SUFFIX)
+        chunks, page_stats, page_errors = _ocr_pages(
+            str(pdf), limit, jobs, progress_path)
         raw_text = "\n\n".join(chunks).strip()
         if not raw_text:
             print("OCR 未识别出任何文字", file=sys.stderr)
