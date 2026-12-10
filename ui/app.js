@@ -1648,6 +1648,11 @@
       if (ev.type === "log" && /\[ERROR\]/.test(ev.text || "")) {
         showError(ev.text);
       }
+      // v2.1.8：OCR 页级进度只更新状态文案，不动阶段 1 的进度条
+      // （阶段 1 已到 100%，OCR 阶段复用会导致进度条倒退）。
+      if (ev.type === "ocr_progress") {
+        el.runStatus.textContent = ev.text || "";
+      }
     });
     if (typeof r.next === "number" && r.next > since) since = r.next;
     if (r.summary) summary = r.summary;

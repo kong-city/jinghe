@@ -29,10 +29,74 @@ _MIN_PAGES_PER_PROC = 4
 _MAX_PAGE_WORKERS = 4
 # 文件级并发的上限（沿用 v1.x 的既有上限，防止模型内存爆炸）
 _MAX_FILE_WORKERS = 4
-# 每个 OCR 子进程的经验内存占用（模型 200-400MB + 运行时开销），单位 MB
+# v2.1.8：页级并行的**最低 CPU 核数门槛**。
+# 真机基准（4 逻辑核 / 8GB / rapidocr-onnxruntime 1.20.1）：
+#   6 页串行 62.18s；2 进程 83.93s(+35%)；3 进程 89.19s(+43%)。
+# 根因：ONNX Runtime 默认吃满所有核（rapidocr 的 OrtInferSession 未设
+# intra_op_num_threads），串行时已是满核最优；再叠进程只会反复加载模型
+# （每进程 ~1.7s）+ CPU 争抢。设 OMP_NUM_THREADS=1 后依然更慢。
+# 结论：核数不足时页级并行是**负优化**，必须关闭；高核机器才启用。
+_MIN_CORES_FOR_PAGE_PARALLEL = 8
+# 每进程预算 700MB（模型 200-400MB + 运行时开销）
 _MEM_PER_PROC_MB = 700
 # 留给主进程与其它程序的安全余量（MB）
 _MEM_RESERVE_MB = 900
+
+
+def page_parallel_allowed(cpu_count: int | None = None) -> bool:
+    """核数是否够支撑页级并行（低核机器串行更快——真机实测）。
+
+    可用 ``JINGHE_OCR_PAGE_PARALLEL=1/0`` 显式覆盖（高级用户在核数多、
+    内存足的环境自行决定）。未设置时按核数门槛判定。
+    """
+    import os
+    flag = os.environ.get("JINGHE_OCR_PAGE_PARALLEL", "").strip().lower()
+    if flag in ("1", "true", "on", "yes"):
+        return True
+    if flag in ("0", "false", "off", "no"):
+        return False
+    if cpu_count is None:
+        try:
+            cpu_count = os.cpu_count() or 1
+        except Exception:
+            cpu_count = 1
+    try:
+        return int(cpu_count) >= _MIN_CORES_FOR_PAGE_PARALLEL
+    except (TypeError, ValueError):
+        return False
+    """当前可用物理内存（MB）；探测失败返回 0（未知，不据此限流）。
+
+    只用标准库：Windows 走 GlobalMemoryStatusEx，其余走 /proc/meminfo。
+    """
+    try:
+        import ctypes
+
+        class _MemStatus(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        st = _MemStatus()
+        st.dwLength = ctypes.sizeof(_MemStatus)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return int(st.ullAvailPhys // (1024 * 1024))
+    except Exception:
+        pass
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    return 0
 
 
 def available_memory_mb() -> int:
@@ -148,6 +212,7 @@ def plan_parallel(*, file_count: int, page_count: int = 0,
     except (TypeError, ValueError):
         pages = 0
     budget = total_budget(cpu_count)
+    allow_page = page_parallel_allowed(cpu_count)
 
     if files <= 0:
         return {"file_workers": 0, "page_workers": 1, "total_procs": 0,
@@ -157,6 +222,11 @@ def plan_parallel(*, file_count: int, page_count: int = 0,
     if files == 1:
         p = budget if pages <= 0 else min(budget, pages)
         p = max(1, min(p, _MAX_PAGE_WORKERS))
+        if not allow_page:
+            return {"file_workers": 1, "page_workers": 1,
+                    "total_procs": 1, "budget": budget,
+                    "reason": "核数不足（<%d）或已禁用：页级并行在少核机器是负优化"
+                              % _MIN_CORES_FOR_PAGE_PARALLEL}
         if pages > 0:
             p = max(1, min(p, (pages + _MIN_PAGES_PER_PROC - 1) // _MIN_PAGES_PER_PROC))
         p = memory_limited_workers(p)
@@ -177,8 +247,8 @@ def plan_parallel(*, file_count: int, page_count: int = 0,
     # ③ 中间态：优先文件级（多文件时每份都要付一次模型加载成本，
     #    文件级并行比页级更划算），剩余预算再给页级
     f = min(files, _MAX_FILE_WORKERS)
-    p = max(1, budget // f)
-    if pages > 0:
+    p = max(1, budget // f) if allow_page else 1
+    if pages > 0 and allow_page:
         p = max(1, min(p, (pages + _MIN_PAGES_PER_PROC - 1) // _MIN_PAGES_PER_PROC))
     p = max(1, min(p, _MAX_PAGE_WORKERS))
     # 内存是硬约束：每个页进程都要带一份 OCR 模型，约束作用在**总进程数**

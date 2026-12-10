@@ -23,6 +23,7 @@ v1.7.2 增强（冻结内核 extract.py 零改动，全部在独立后处理层�
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -279,12 +280,40 @@ def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, di
         jobs = _current_jobs()
         if jobs > 1:
             cmd.extend(["--jobs", str(jobs)])
-        r = subprocess.run(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace", timeout=900,
-            creationflags=_CREATE_NO_WINDOW)
-        if r.returncode != 0:
-            detail = (r.stdout or "").strip().splitlines()
+        # v2.1.8：Popen + 轮询——OCR 期间可读进度旁车并回调上报。
+        # stdout 重定向到临时文件（仍与 stderr 合并），避免 PIPE 写满死锁；
+        # 错误文案仍取该日志最后一行 [:200]，语义与 subprocess.run 一致。
+        log_path = tmpdir / "worker.log"
+        progress_path = Path(str(out_txt) + ".progress.json")
+        with log_path.open("wb") as log_fh:
+            proc = subprocess.Popen(
+                cmd, stdout=log_fh, stderr=subprocess.STDOUT,
+                creationflags=_CREATE_NO_WINDOW)
+            deadline = time.monotonic() + 900
+            last_progress = -1
+            while proc.poll() is None:
+                if time.monotonic() >= deadline:
+                    proc.kill()
+                    proc.wait()
+                    raise subprocess.TimeoutExpired(cmd, 900)
+                # 读进度旁车 → 回调（节流在回调侧做，这里只读文件）
+                try:
+                    data = json.loads(
+                        progress_path.read_text(encoding="utf-8"))
+                    page = int(data.get("page") or 0)
+                    total = int(data.get("total") or 0)
+                    if page > last_progress and page > 0:
+                        last_progress = page
+                        cb = getattr(_JOBS, "on_progress", None)
+                        if callable(cb):
+                            cb(page, total)
+                except Exception:
+                    pass
+                time.sleep(0.3)
+            proc.wait()
+        detail = log_path.read_text(
+            encoding="utf-8", errors="replace").strip().splitlines()
+        if proc.returncode != 0:
             msg = detail[-1][:200] if detail else "OCR 子进程失败"
             raise RuntimeError(msg)
         text = out_txt.read_text(encoding="utf-8", errors="replace").strip()

@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import time
 import traceback
 import urllib.request
@@ -982,9 +983,12 @@ class Job:
 
 _JOB: Job | None = None
 _JOB_LOCK = threading.Lock()
-# v2.1.7：OCR 页级并发数（线程局部）——由调度器算出后写入，
-# 供 _ocr_one 透传给 pdf_ocr（不能改 _ocr_one 的位置参数）。
-_OCR_JOBS = threading.local()
+# v2.1.7：页级并发数（一次 OCR 批次内所有文件共用同一值）。
+# v2.1.8 修正：**不能用 threading.local**——调度器在主线程设置，而
+# ThreadPoolExecutor 的 worker 线程读不到，导致多文件场景页级并发
+# 静默退化为 1（真机验证过）。改成普通对象，所有线程共享同一批次的
+# 设置；批次内不同文件的 jobs 本来就应一致。
+_OCR_JOBS = types.SimpleNamespace(jobs=1)
 _LAST_INPUT = ""
 _LAST_INPUTS: list[str] = []
 _LAST_OUTDIR = ""
@@ -1805,10 +1809,38 @@ def _ocr_one(src: str, outdir: str, force: bool) -> tuple[str, dict]:
     name = Path(src).name
     try:
         jobs = getattr(_OCR_JOBS, "jobs", 1)
-        return name, pdf_ocr.ocr_pdf_to_md(src, outdir, force=force,
-                                            jobs=jobs)
+        # v2.1.8：进度回调经 pdf_ocr 的线程局部透传（_ocr_pdf_raw 同线程读写）
+        pdf_ocr._JOBS.on_progress = getattr(_OCR_JOBS, "on_progress", None)
+        try:
+            return name, pdf_ocr.ocr_pdf_to_md(src, outdir, force=force,
+                                                jobs=jobs)
+        finally:
+            pdf_ocr._JOBS.on_progress = None
     except Exception as exc:  # noqa: BLE001 - 单件失败不能拖垮整批
         return name, {"ok": False, "error": str(exc)}
+
+
+def _make_ocr_progress_cb(job, name: str):
+    """OCR 页级进度回调（节流：每 0.5s 或末页才发，避免刷屏）。
+
+    事件类型用 ``ocr_progress`` 而非 ``progress``——后者被 test_app.py:673
+    锁了计数/单调断言，不能混用。页数写进 text，**不放 total/current 字段**
+    （会覆盖前端阶段 1 的 lastTotal，把完成文案变成页数）。
+    """
+    import time
+    state = {"last_page": 0, "last_ts": 0.0}
+
+    def cb(page: int, total: int) -> None:
+        now = time.monotonic()
+        if page <= 0 or page < state["last_page"]:
+            return
+        if page < total and now - state["last_ts"] < 0.5:
+            return
+        state["last_page"] = page
+        state["last_ts"] = now
+        job.add("ocr_progress", "OCR %s：第 %d/%d 页" % (name, page, total),
+                raw="")
+    return cb
 
 
 def _log_ocr_result(job: "Job", name: str, res: dict) -> None:
@@ -2092,6 +2124,8 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
                         limit = plan["file_workers"]
                         _OCR_JOBS.jobs = plan["page_workers"]
                         tasks = [(src, Path(src).name in degraded) for src in pdfs]
+                        # 每个文件的进度回调独立（Job.add 自带锁）
+                        _OCR_JOBS.on_progress = _make_ocr_progress_cb(job, "扫描件")
                         if limit == 1:
                             for src, force in tasks:
                                 name, res = _ocr_one(src, job.outdir, force)

@@ -40,6 +40,30 @@ _PROGRESS_SUFFIX = ".progress.json"
 _PROC_ENGINE = None
 
 
+def _render_matrix():
+    """OCR 渲染倍率（v2.1.8 由 2.0 降到 1.5）。
+
+    真机基准（4 页 × 交叉顺序，预热后）：2.0 用 8.69s 识别 1400 字符；
+    1.5 用 6.75s 识别 1360 字符——**快 22-25%，字符仅少 2.9%**。
+    2x 渲染出的 PNG 比 1.5x 大 65%，纯属白算的像素。
+    可用 JINGHE_OCR_SCALE 覆盖（1.0-3.0），高级用户自行权衡清晰度。
+    """
+    import os
+    try:
+        v = float(os.environ.get("JINGHE_OCR_SCALE", "1.5"))
+        if 1.0 <= v <= 3.0:
+            return v
+    except (TypeError, ValueError):
+        pass
+    return 1.5
+
+
+def _new_matrix():
+    import fitz
+    s = _render_matrix()
+    return fitz.Matrix(s, s)
+
+
 def _proc_engine():
     """子进程内的 OCR 引擎（懒加载，每进程一份）。"""
     global _PROC_ENGINE
@@ -56,7 +80,7 @@ def _ocr_chunk(payload):
     因此**不需要跨进程传图片字节**（大页 PNG 有几百 KB～1MB，IPC 很贵）。
     单页失败不影响其它页——错误如实带回去，由父进程汇总。
     """
-    pdf_path, indices = payload
+    pdf_path, indices, progress_path, page_total = payload
     import fitz
     engine = _proc_engine()
     out = []
@@ -66,7 +90,7 @@ def _ocr_chunk(payload):
             try:
                 page = doc.load_page(i)
                 # 2x 缩放（约 144dpi），文字清晰且内存可控
-                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                pix = page.get_pixmap(matrix=_new_matrix(), alpha=False)
                 img_bytes = pix.tobytes("png")
                 # 大文件逐页释放像素缓冲：pix 常驻会随页数线性推高内存峰值
                 del pix
@@ -79,9 +103,11 @@ def _ocr_chunk(payload):
                              if isinstance(item, (list, tuple))
                              and len(item) >= 2 and item[1]]
                 out.append((i, "\n".join(lines), conf, nlines, ""))
+                _write_progress(progress_path, i + 1, page_total)
             except Exception as exc:  # noqa: BLE001 - 单页失败不拖垮整批
                 out.append((i, "", 0.0, 0,
                             "%s: %s" % (type(exc).__name__, exc)))
+                _write_progress(progress_path, i + 1, page_total)
     finally:
         doc.close()
     return out
@@ -108,11 +134,24 @@ def _split_chunks(indices: list[int], workers: int) -> list[list[int]]:
 
 
 def _write_progress(path, page: int, total: int) -> None:
-    """写页级进度旁车（原子替换；失败静默——进度只是锦上添花）。"""
+    """写页级进度旁车（原子替换 + 单调保护；失败静默）。
+
+    v2.1.8：并行模式由多个子进程同时写同一旁车——临时名必须按 PID
+    唯一，否则互踩；再读旧值做单调保护，防止慢进程覆盖快进程的进度。
+    """
     if not path:
         return
     try:
-        tmp = Path(str(path) + ".tmp")
+        path = Path(path)
+        # 单调保护：只向前推进（慢进程不能把进度拉回去）
+        try:
+            import json as _json
+            old = _json.loads(path.read_text(encoding="utf-8"))
+            if int(old.get("page", 0)) >= page:
+                return
+        except Exception:
+            pass
+        tmp = Path(str(path) + ".tmp.%d" % __import__("os").getpid())
         tmp.write_text(json.dumps({"page": page, "total": total}),
                        encoding="utf-8")
         import os
@@ -169,7 +208,7 @@ def _ocr_pages(pdf_path: str, limit: int, jobs: int,
             results: dict[int, tuple] = {}
             with cf.ProcessPoolExecutor(max_workers=len(groups)) as pool:
                 for part in pool.map(_ocr_chunk,
-                                     [(pdf_path, g) for g in groups]):
+                                     [(pdf_path, g, progress_path, limit) for g in groups]):
                     for row in part:
                         results[row[0]] = row[1:]
             chunks, stats, page_errors = _merge_page_results(limit, results)
@@ -188,7 +227,7 @@ def _ocr_pages(pdf_path: str, limit: int, jobs: int,
     try:
         for i in indices:
             page = doc.load_page(i)
-            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+            pix = page.get_pixmap(matrix=_new_matrix(), alpha=False)
             img_bytes = pix.tobytes("png")
             del pix
             result, _ = engine(img_bytes)
