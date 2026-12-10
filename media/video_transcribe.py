@@ -37,6 +37,7 @@ from pathlib import Path
 
 import format_registry
 import error_detail
+import tuning  # v2.1.10：参数外置
 import media_runtime
 import media_tools
 
@@ -48,7 +49,7 @@ MAX_SEGMENTS = 20000                   # 音轨分段上限
 MAX_SUBTITLES = 20000                  # 字幕条目上限
 MAX_INPUTS = 20                        # 单批次视频数上限
 MAX_TEXT_CHARS = 4000                  # 单条文本上限，防畸形输出撑爆 md
-DEFAULT_TIMEOUT = 1800.0               # 单文件处理超时（秒）
+DEFAULT_TIMEOUT = 1800.0               # 兼容旧引用；实际由 tuning 外置
 DEFAULT_MODEL = "base"                 # 模型由本机 whisper 自行准备
 FFMPEG_PROBE_TIMEOUT = 20.0
 FFMPEG_EXTRACT_TIMEOUT = 600.0
@@ -740,7 +741,7 @@ def _entry(record: dict, cap: dict, **extra) -> dict:
 # 主入口（名字刻意不叫 transcribe：避免与 S3 音频路径混淆）
 # --------------------------------------------------------------------------- #
 def transcribe(inputs, outdir, *, job=None, refresh: bool = False, runner=None,
-               timeout: float = DEFAULT_TIMEOUT, model: str = DEFAULT_MODEL,
+               timeout: float | None = None, model: str = DEFAULT_MODEL,
                language: str = "", cancel_check=None) -> dict:
     """把选中的**视频**文件转成三区块齐备的独立 ``.md``。
 
@@ -752,6 +753,8 @@ def transcribe(inputs, outdir, *, job=None, refresh: bool = False, runner=None,
     三区块齐备是结构要求；此外至少有「真实语音分段」或「真实字幕条目」
     之一，才允许落盘 —— 只有元数据 / 占位说明的视频一律零 md。
     """
+    if timeout is None:
+        timeout = tuning.video_timeout()
     out_root = Path(str(outdir or "")).expanduser()
     if not str(outdir or "").strip():
         return {"ok": False, "error": "请先指定输出目录（本次提取的输出路径）"}

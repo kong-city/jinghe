@@ -112,7 +112,12 @@ def remote_latest() -> dict:
         return {"ok": False, "version": "", "error": type(exc).__name__}
 
 
-MAX_DIGIT = 9   # 每段上限 9，满则进位（用户 2026-11-19 裁决：0.7.9 → 0.8.0）
+# v2.1.10 规则更新（用户 2026-12-08 最新裁决）：
+# 原 11-19 规则「每段上限 9，满 9 进位」（0.7.9→0.8.0）与用户最新要求
+# 「2.1.0 → 2.1.1 → 2.1.2 这样一直 patch 递增，不跳 minor」相冲突——
+# 2.1.9 之后按旧规则必须跳 2.2.0，正是用户明确不要的。
+# **最新指令优先**：上限提到 99，patch 段可持续递增到 2.1.99。
+MAX_DIGIT = 99
 
 
 def _carry(digits: list[int]) -> list[int]:
@@ -130,8 +135,9 @@ def _carry(digits: list[int]) -> list[int]:
 def compute(kind: str, current: str) -> tuple[tuple[int, int, int], str]:
     """按改动类型算目标版本号。
 
-    **进位规则（用户 2026-11-19 裁决）**：每段上限 9，满 9 进一位并归零，
-    即 0.7.9 --patch--> 0.8.0（而不是 0.7.10），0.9.9 --> 1.0.0。
+    **进位规则**：每段上限 99（用户 2026-12-08 最新裁决覆盖 11-19 的
+    上限 9 规则）——patch 段持续递增，2.1.9 --patch--> 2.1.10，
+    不因 patch 满 9 跳 minor（正式破 99 才进位）。
     """
     digits = list(as_tuple(current))
     if kind == "patch":

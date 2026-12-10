@@ -158,8 +158,8 @@ def cmd_suggest(args) -> int:
         print("未知改动类型：%s（可选 %s）" % (
             kind, "/".join(r["id"] for r in policy["bump_rules"])))
         return 2
-    # 算号单一真源：复用 bump_version.compute（含满 9 进位规则），
-    # 避免两套逻辑分叉（用户 2026-11-19 裁决：0.7.9 → 0.8.0）
+    # 算号单一真源：复用 bump_version.compute（含进位规则），避免两套逻辑分叉。
+    # v2.1.10：上限由 9 改 99（用户 2026-12-08 裁决覆盖 11-19 的满 9 进位）
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "bump_version", ROOT / "tools" / "bump_version.py")

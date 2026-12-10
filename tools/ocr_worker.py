@@ -29,7 +29,21 @@ import sys
 from pathlib import Path
 
 # 低置信页阈值：低于此平均分的页会被计数，仅用于提示，不阻断产物。
-_LOW_CONF_PAGE = 0.60
+# v2.1.10：外置到 tuning（JINGHE_OCR_LOW_CONF），保留常量名供兼容读取。
+def _low_conf_page() -> float:
+    try:
+        import tuning
+        return tuning.ocr_low_conf()
+    except Exception:
+        import os
+        try:
+            v = float(os.environ.get("JINGHE_OCR_LOW_CONF", "0.60"))
+            return v if 0.0 <= v <= 1.0 else 0.60
+        except (TypeError, ValueError):
+            return 0.60
+
+
+_LOW_CONF_PAGE = _low_conf_page()
 _SIDECAR_SUFFIX = ".meta.json"
 # v2.1.7：页级进度旁车（与质量旁车同目录、同命名法）
 _PROGRESS_SUFFIX = ".progress.json"
@@ -48,14 +62,19 @@ def _render_matrix():
     2x 渲染出的 PNG 比 1.5x 大 65%，纯属白算的像素。
     可用 JINGHE_OCR_SCALE 覆盖（1.0-3.0），高级用户自行权衡清晰度。
     """
-    import os
     try:
-        v = float(os.environ.get("JINGHE_OCR_SCALE", "1.5"))
-        if 1.0 <= v <= 3.0:
-            return v
-    except (TypeError, ValueError):
-        pass
-    return 1.5
+        import tuning
+        return tuning.ocr_scale()
+    except Exception:
+        # worker 由组件 venv 执行，media/ 未必在 sys.path——兜底读环境变量
+        import os
+        try:
+            v = float(os.environ.get("JINGHE_OCR_SCALE", "1.5"))
+            if 1.0 <= v <= 3.0:
+                return v
+        except (TypeError, ValueError):
+            pass
+        return 1.5
 
 
 def _new_matrix():
@@ -186,7 +205,7 @@ def _merge_page_results(limit: int, results: dict) -> tuple[list[str], list[dict
         chunks.append(text)
         stats.append({"page": idx + 1, "confidence": conf,
                       "lines": nlines,
-                      "low": bool(nlines and conf < _LOW_CONF_PAGE)})
+                      "low": bool(nlines and conf < _low_conf_page())})
     return chunks, stats, errors
 
 
@@ -381,7 +400,7 @@ def main() -> int:
             "pages_with_text": len(valid),
             "avg_confidence": avg,
             "low_confidence_pages": [p["page"] for p in valid if p["low"]],
-            "low_threshold": _LOW_CONF_PAGE,
+            "low_threshold": _low_conf_page(),
             "cleaned": True,
             # v2.1.1：逐页文本边界（块级锚点用；旧版 worker 无此字段，读方须降级）
             # 只输出定位成功的页——定位失败的页不标锚点（错锚点比没锚点更危险）。

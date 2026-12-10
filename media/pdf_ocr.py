@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import media_runtime
+import tuning  # v2.1.10：参数外置单一真源
 
 __version__ = "0.3.0"
 
@@ -289,13 +290,14 @@ def _ocr_pdf_raw(pdf_path: str | Path, max_pages: int = 0) -> tuple[str, str, di
             proc = subprocess.Popen(
                 cmd, stdout=log_fh, stderr=subprocess.STDOUT,
                 creationflags=_CREATE_NO_WINDOW)
-            deadline = time.monotonic() + 900
+            timeout_sec = tuning.ocr_timeout()
+            deadline = time.monotonic() + timeout_sec
             last_progress = -1
             while proc.poll() is None:
                 if time.monotonic() >= deadline:
                     proc.kill()
                     proc.wait()
-                    raise subprocess.TimeoutExpired(cmd, 900)
+                    raise subprocess.TimeoutExpired(cmd, timeout_sec)
                 # 读进度旁车 → 回调（节流在回调侧做，这里只读文件）
                 try:
                     data = json.loads(

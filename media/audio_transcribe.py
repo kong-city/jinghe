@@ -41,6 +41,7 @@ from pathlib import Path
 
 import format_registry
 import error_detail
+import tuning  # v2.1.10：参数外置
 import media_runtime
 import media_tools
 
@@ -50,7 +51,7 @@ import media_tools
 MAX_BYTES = 256 * 1024 * 1024        # 单个音频文件上限，超限直接断链
 MAX_SEGMENTS = 20000                 # 分段数上限，避免超大 json 撑爆内存
 MAX_INPUTS = 50                      # 单批次文件数上限
-DEFAULT_TIMEOUT = 900.0             # 单文件转写超时（秒）
+DEFAULT_TIMEOUT = 900.0             # 兼容旧引用；实际由 tuning 外置
 DEFAULT_MODEL = "base"              # 模型由本机 whisper 自行准备，软件不下载
 FFMPEG_PROBE_TIMEOUT = 15.0
 ADAPTER_LABEL = "精核 S3 音频 ASR 适配器 v1（标准库调度）"
@@ -526,7 +527,7 @@ def _entry(record: dict, cap: dict, **extra) -> dict:
 # 主入口
 # --------------------------------------------------------------------------- #
 def transcribe(inputs, outdir, *, job=None, refresh: bool = False,
-               runner=None, timeout: float = DEFAULT_TIMEOUT,
+               runner=None, timeout: float | None = None,
                model: str = DEFAULT_MODEL, language: str = "",
                cancel_check=None) -> dict:
     """把选中的**音频**文件转成带时间戳的独立 ``.md``。
@@ -534,6 +535,8 @@ def transcribe(inputs, outdir, *, job=None, refresh: bool = False,
     ``runner`` 是契约测试的 mock 后端注入点（生产路径永远为 ``None``）；
     ``job`` 复用 S1 的 ``Job``（``register_child`` / ``add`` / ``cancelled``）。
     """
+    if timeout is None:
+        timeout = tuning.transcribe_timeout()
     out_root = Path(str(outdir or "")).expanduser()
     if not str(outdir or "").strip():
         return {"ok": False, "error": "请先指定输出目录（本次提取的输出路径）"}
