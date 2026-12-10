@@ -40,6 +40,7 @@ import time
 from pathlib import Path
 
 import format_registry
+import error_detail
 import media_runtime
 import media_tools
 
@@ -623,7 +624,10 @@ def transcribe(inputs, outdir, *, job=None, refresh: bool = False,
                 entries.append(_entry(record, cap))
                 continue
             if res["error"] or res["returncode"] != 0:
-                detail = res["error"] or (res["stderr"] or "").strip()[:300]
+                # v2.1.9：保尾摘要——traceback 的关键行在末尾，截头会把
+                # 「OSError: shm.dll 加载失败」这类根因切掉（真机踩过）。
+                detail = res["error"] or error_detail.tail_detail(
+                    res["stderr"], limit=300)
                 record["status"] = STATUS_FAILED
                 record["error"] = ("失败：whisper 退出码 %s；%s"
                                    % (res["returncode"], detail or "无错误输出"))

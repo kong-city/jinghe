@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 
 import format_registry
+import error_detail
 import media_runtime
 import media_tools
 
@@ -567,7 +568,7 @@ def _extract_audio(src: Path, tmp: Path, cap: dict, *, job=None,
                               "-c:a", "pcm_s16le", str(wav)])
     res = _spawn(argv, timeout=FFMPEG_EXTRACT_TIMEOUT, job=job, runner=runner)
     if res["timed_out"] or res["error"] or res["returncode"] != 0:
-        return False, (res["error"] or (res["stderr"] or "").strip()[:200]
+        return False, (res["error"] or error_detail.tail_detail(res["stderr"], limit=200)
                        or "ffmpeg 抽轨失败")
     if runner is None and not wav.is_file():
         return False, "ffmpeg 未产出 wav 文件"
@@ -583,7 +584,7 @@ def _extract_subtitles(src: Path, tmp: Path, cap: dict, *, job=None,
     # bitmap 字幕（dvd_sub / dvb_sub）转 srt 必然失败：诚实跳过，绝不 OCR。
     res = _spawn(argv, timeout=FFMPEG_EXTRACT_TIMEOUT, job=job, runner=runner)
     if res["timed_out"] or res["error"] or res["returncode"] != 0:
-        return False, (res["error"] or (res["stderr"] or "").strip()[:200]
+        return False, (res["error"] or error_detail.tail_detail(res["stderr"], limit=200)
                        or "ffmpeg 字幕导出失败")
     if runner is None and not srt.is_file():
         return False, "ffmpeg 未产出 srt 文件"
@@ -871,7 +872,7 @@ def transcribe(inputs, outdir, *, job=None, refresh: bool = False, runner=None,
                         audio_note = "音轨转写超时，已终止外部工具进程"
                     elif res["error"] or res["returncode"] != 0:
                         audio_note = "whisper 失败：%s" % (
-                            res["error"] or (res["stderr"] or "").strip()[:200]
+                            res["error"] or error_detail.tail_detail(res["stderr"], limit=200)
                             or "退出码 %s" % res["returncode"])
                     else:
                         json_path = _find_result_json(tmp, wav)
