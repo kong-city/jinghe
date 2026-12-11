@@ -74,6 +74,7 @@ import backlinks  # v2.2.0：知识库引用反链（只读查询，独立模块
 import toc  # v2.1.2：提纯产物目录（核心知识点导航，独立模块，只读）
 import components  # S10：设置页可选组件安装（ffmpeg / whisper / yt-dlp）
 import pdf_ocr  # 可选 OCR 增强：扫描件 PDF 图片页识别（独立后处理层）
+import pdf_paginate  # v2.2.2：PDF 真实页码定位（独立后处理层）
 import tuning  # v2.1.10：参数外置单一真源（超时等）
 import ocr_schedule  # v2.1.7：OCR 两级并发调度（文件级 × 页级，纯逻辑）
 import pdf_layout  # PDF 版面后处理：断行重连 + 目录层级还原（独立后处理层，不改冻结内核）
@@ -1958,6 +1959,87 @@ def _attach_cited_by(kb_dir, results: list) -> None:
         r["cited_by"] = mapping.get(str(r.get("id") or ""), [])
 
 
+def _pdf_paginate_postprocess(job: "Job") -> None:
+    """PDF 真实页码定位（v2.2.2 · 规划 §3.2 后处理层）。
+
+    阶段 1 的文字层 PDF 产物里，锚点的 ``page`` 取的是**块序号**
+    （extract.py:546），而文字层 PDF 正文无 Markdown 标题 → 块恒为 1 →
+    **page 恒为 1**。该值经知识库 locator 直达 UI，用户据此人工翻原书
+    会翻错页。
+
+    冻结内核不可改、``out/md/*.md`` 是冻结对账盘（契约 §1.7/§4.1），
+    因此在**后处理层**把产物正文按 PDF 真实页边界重新切块，产出带
+    ``page: 真实页码`` 的独立产物落 ``derived/``。
+
+    诚实降级：页边界对不上（不同源/文本缺失）就不标页码、原样落盘，
+    **绝不编造页码**——对齐 OCR 路径「定位失败不标锚点」。
+    """
+    try:
+        sources = _pdf_layout_sources(job)
+        if not sources:
+            return
+        outdir = Path(job.outdir or "")
+        derived = media_runtime.ensure_derived(outdir)
+        done = 0
+        skipped = 0
+        for src_md, pdf in sources:
+            try:
+                text = src_md.read_text(encoding="utf-8", errors="replace")
+                if not text.strip():
+                    continue
+                # 只处理**阶段 1 的 PDF 产物**（其锚点带 page 键）；
+                # OCR 产物自带真实 page_blocks，无需再切。
+                if "page:" not in text:
+                    skipped += 1
+                    continue
+                info = pdf_paginate.paginate_body(_strip_md_anchors(text), pdf)
+                if not info["ok"]:
+                    skipped += 1
+                    job.add("log", "页码定位跳过：%s（%s）"
+                            % (pdf.name, info["reason"]), raw="")
+                    continue
+                payload = pdf_paginate.render_paginated(text, pdf, info)
+                if not payload:
+                    skipped += 1
+                    continue
+                target = derived / (pdf.stem + "_逐页.md")
+                if (target.is_file()
+                        and target.read_text(encoding="utf-8",
+                                             errors="replace") == payload):
+                    done += 1
+                    continue
+                tmp = target.with_name(target.name + ".tmp")
+                try:
+                    tmp.write_text(payload, encoding="utf-8")
+                    os.replace(tmp, target)
+                finally:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
+                done += 1
+            except Exception as exc:  # 单件失败不影响整批
+                job.add("log", "页码定位跳过：%s（%s）" % (pdf.name, exc), raw="")
+        if done:
+            job.add("log", "页码定位完成：%d 个 PDF 按真实页边界重建块%s"
+                    % (done, ("（%d 个未对齐，保留原样）" % skipped) if skipped
+                       else ""), raw="")
+    except Exception as exc:
+        # 任何异常都不影响主任务状态
+        job.add("log", "页码定位后处理跳过：%s" % exc, raw="")
+
+
+def _strip_md_anchors(text: str) -> str:
+    """去掉产物里的锚点注释行，只留正文（页切分要按正文走）。"""
+    out = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith("<!--") and "anchor:" in line:
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _pdf_layout_postprocess(job: "Job") -> None:
     """对 PDF 产物做「断行重连 + 目录层级还原」，产出独立 md 到 derived/。
 
@@ -2155,6 +2237,9 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
             # PDF 版面后处理（独立后处理层）：断行重连 + 目录层级还原。
             # 与 OCR 平级、互不干涉；产物落 derived/，不动冻结内核与阶段 1 对账。
             _pdf_layout_postprocess(job)
+            # PDF 真实页码定位（独立后处理层）：把 page 从块序号纠正为真实页码。
+            # 同样落 derived/，绝不改写阶段 1 冻结对账盘。
+            _pdf_paginate_postprocess(job)
     except Exception as exc:
         # 兜底异常路径：state 必须落为 failed，不能残留 "running"。
         # 只处理「任务体抛出未捕获异常」，正常 done/cancelled/failed 判定不受影响。

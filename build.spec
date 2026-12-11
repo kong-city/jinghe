@@ -17,7 +17,7 @@ a = Analysis(
            # v2.1.0：质量检查脚本随包携带（pdf_ocr 动态加载，冻结态可找到）
            ('tools/check_ocr_quality.py', 'tools'),
            ('docs/组件与环境清单.md', 'docs')],
-    hiddenimports=['extract', 'format_registry', 'media_tools', 'media_runtime', 'word_input', 'word_export', 'audio_transcribe', 'video_transcribe', 'self_update', 'kb', 'backlinks', 'toc', 'explain', 'ocr_schedule', 'error_detail', 'tuning', 'components', 'pdf_ocr', 'pdf_layout', 'iterate_engine', 'subscription_store', 'channel_discovery', 'subscription_engine', 'subscription_scheduler'],
+    hiddenimports=['extract', 'format_registry', 'media_tools', 'media_runtime', 'word_input', 'word_export', 'audio_transcribe', 'video_transcribe', 'self_update', 'kb', 'backlinks', 'toc', 'explain', 'ocr_schedule', 'error_detail', 'tuning', 'pdf_paginate', 'components', 'pdf_ocr', 'pdf_layout', 'iterate_engine', 'subscription_store', 'channel_discovery', 'subscription_engine', 'subscription_scheduler'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
