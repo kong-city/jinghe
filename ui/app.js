@@ -153,6 +153,7 @@
     refineResultPath: $("refineResultPath"),
     refinePreview: $("refinePreview"),
     refineToc: $("refineToc"),
+    reviseToc: $("reviseToc"),
     btnOpenRefine: $("btnOpenRefine"),
     btnSendToRevise: $("btnSendToRevise"),
     reviseCap: $("reviseCap"),
@@ -2765,7 +2766,9 @@
       if (output && el.revisePreviewMd) {
         api("/api/refine/artifact?path=" + encodeURIComponent(output), undefined, 8000)
           .then(function (r) {
-            el.revisePreviewMd.textContent = (r && r.ok) ? r.text : "（无法读取 md 预览，请打开产物查看）";
+            el.revisePreviewMd.textContent = (r && r.ok) ? r.text : "（无法读取 md 预览，请打开产物查看）");
+            // v2.1.11：修订页提纯目录（点击跳到符号标记版 md 的对应行）
+            renderRefineToc(r && r.toc, el.reviseToc, el.revisePreviewMd);
           }).catch(function () { el.revisePreviewMd.textContent = "（无法读取 md 预览）"; });
       }
       if (el.reviseResult) el.reviseResult.hidden = false;
@@ -2785,8 +2788,10 @@
 
   // v2.1.2：提纯目录渲染——核心知识点导航（按关键词聚类），点击定位到预览对应行。
   // 数据随 /api/refine/artifact 顺带返回（r.toc），前端零额外请求。
-  function renderRefineToc(data) {
-    var box = el.refineToc;
+  function renderRefineToc(data, target, jumpTarget) {
+    // v2.1.11：target 用于修订页（精读页传 el.refineToc）
+    //   jumpTarget = 点击后滚动到哪个预览框（修订页跳符号标记版 md）
+    var box = target || el.refineToc;
     if (!box) return;
     box.textContent = "";
     if (!data || data.mode !== "toc" || !data.count) {
@@ -2812,7 +2817,7 @@
         if (label.length > 48) label = label.slice(0, 48) + "…";
         btn.textContent = (it.score != null ? "[" + it.score.toFixed(2) + "] " : "") + label;
         btn.title = it.text || "";
-        btn.addEventListener("click", function () { jumpRefinePreview(it.line); });
+        btn.addEventListener("click", function () { jumpRefinePreview(it.line, jumpTarget); });
         gEl.appendChild(btn);
       });
       box.appendChild(gEl);
@@ -2821,9 +2826,16 @@
   }
 
   // 在预览框里滚动到指定行（1 基）。
-  function jumpRefinePreview(line) {
-    var pre = el.refinePreview;
+  function jumpRefinePreview(line, targetPre) {
+    // v2.1.11：修订页跳到符号标记版 md（targetPre）
+    var pre = targetPre || el.refinePreview;
     if (!pre || !line || line < 1) return;
+    // 修订页的 md 预览藏在 <details> 里（默认折叠）——先展开再定位，
+    // 否则 scrollTop 写进去也不会显示（折叠时元素高度为 0）。
+    if (pre.closest) {
+      var det = pre.closest("details");
+      if (det) det.open = true;
+    }
     var text = pre.textContent || "";
     var lines = text.split("\n");
     var target = Math.min(line, lines.length) - 1;

@@ -170,15 +170,36 @@ def init_kb(kb_dir) -> dict:
 
 
 def reset_kb(kb_dir) -> dict:
-    """清空条目索引（手动维护入口；不删知识库目录本身）。"""
+    """清空条目索引（手动维护入口；不删知识库目录本身）。
+
+    v2.1.11：修「点清空没反应」——
+    ① 无 FTS5 的 SQLite（``init_kb`` 设 ``fts='0'``）或全新目录里
+       **没有 entries_fts 表**，此前 DELETE 抛错 → 整个清空失败，
+       且因缺 rollback，close() 时回滚，条目一条没删。
+       现在索引表缺失只跳过该表，条目照常清空。
+    ② 异常分支补 ``conn.rollback()``（与 rebuild_index 一致）。
+    """
     conn = _connect(kb_dir)
     try:
-        conn.execute("DELETE FROM entries")
-        conn.execute("DELETE FROM entries_fts")
+        try:
+            conn.execute("DELETE FROM entries")
+        except sqlite3.OperationalError:
+            # 主表都不存在 = 本来就是空的（全新目录）——清空视为成功
+            pass
+        try:
+            conn.execute("DELETE FROM entries_fts")
+        except sqlite3.OperationalError:
+            # 无全文索引表（未建 FTS5 / 全新目录）——跳过即可，
+            # 不能因索引表缺失就让整个清空失败。
+            pass
         conn.commit()
-        n = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        try:
+            n = conn.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        except sqlite3.OperationalError:
+            n = 0          # 主表不存在 = 本来就是空的
         return {"ok": True, "entries": n}
     except sqlite3.Error as e:
+        conn.rollback()
         return {"ok": False, "error": "清空失败: %s" % e}
     finally:
         conn.close()

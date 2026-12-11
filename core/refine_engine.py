@@ -143,6 +143,38 @@ def parse_points(response_text: str, blocks: list[dict]) -> tuple[list[dict], in
 # --------------------------------------------------------------------------- #
 # 4. 渲染产物
 # --------------------------------------------------------------------------- #
+def _keywords_for(point: dict, all_points: list[dict]) -> list[str]:
+    """给 LLM 提纯的核心补算关键词（供提纯目录按关键词分组）。
+
+    LLM 模式的 JSON 契约是 ``{"text": ..., "block": N}``——没有关键词字段。
+    改模型契约会牵动解析器与已有产物，**风险大**；这里改用
+    ``extract_engine`` 的纯标准库关键词算法（TF-ICF + 领域词表）就地补算：
+    零第三方依赖、不动模型输出格式，且与抽取式路径**同一套算法**
+    （两种模式的目录分组行为因此一致）。
+
+    算法不可用时诚实返回空列表——目录退化成「其它要点」，
+    但**绝不编造关键词**。
+    """
+    try:
+        import extract_engine as E
+        sents = [{"text": str(p.get("text") or ""),
+                  "block": int(p.get("block") or 0)} for p in all_points
+                 if str(p.get("text") or "").strip()]
+        if not sents:
+            return []
+        global_scores = E.keyword_scores(sents)
+        mine = None
+        for s in sents:
+            if s["text"] == str(point.get("text") or ""):
+                mine = s
+                break
+        if mine is None:
+            return []
+        return list(E.keywords_of_sentence(mine, global_scores, limit=4))
+    except Exception:
+        return []
+
+
 def render_md(src: Path, points: list[dict], meta: dict) -> tuple[str, str]:
     """渲染 `.refine.md`：8 字段来源注释 + 三区块 + 块级锚点。
 
@@ -169,6 +201,13 @@ def render_md(src: Path, points: list[dict], meta: dict) -> tuple[str, str]:
     for p in points:
         lines.append(media_runtime.block_anchor(doc_id, p["block"]))
         lines.append("- %s（来源块 %d）" % (p["text"], p["block"]))
+        # v2.1.12：写出 <sub> 关键词行——提纯目录（knowledge/toc.py）按关键词分组，
+        #   没有它目录会退化成一个「其它要点」组（等于没有目录）。
+        #   LLM 模式的 JSON 契约里没有关键词字段，**不改模型契约**，
+        #   而是用 extract_engine 的纯标准库关键词算法就地补算。
+        kws = _keywords_for(p, points)
+        if kws:
+            lines.append("  <sub>关键词：%s</sub>" % "、".join(kws))
         lines.append("")
     lines += [
         "## 提纯元数据", "",

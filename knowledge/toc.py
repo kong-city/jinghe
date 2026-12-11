@@ -25,7 +25,7 @@ _META_SECTION = "提纯元数据"
 # 锚点内容可含任意字符（含连字符，如 heading_path: Foo-Bar / member: chapter-01.md），
 # 不能用 [^-]*? 这类排除连字符的字符类——否则这些条目会被整条丢弃。
 _ANCHOR_RE = re.compile(r"<!--\s*anchor:\s*(?P<anchor>.*?)\s*-->", re.S)
-_KW_RE = re.compile(r"关键词：(?P<kw>[^｜|]*)")
+_KW_RE = re.compile(r"关键词：(?P<kw>[^｜|<]*)")
 _SCORE_RE = re.compile(r"评分：(?P<score>[0-9.]+)")
 _BLOCK_RE = re.compile(r"block:\s*(?P<block>\d+)")
 

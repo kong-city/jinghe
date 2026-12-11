@@ -74,6 +74,7 @@ import backlinks  # v2.2.0：知识库引用反链（只读查询，独立模块
 import toc  # v2.1.2：提纯产物目录（核心知识点导航，独立模块，只读）
 import components  # S10：设置页可选组件安装（ffmpeg / whisper / yt-dlp）
 import pdf_ocr  # 可选 OCR 增强：扫描件 PDF 图片页识别（独立后处理层）
+import tuning  # v2.1.10：参数外置单一真源（超时等）
 import ocr_schedule  # v2.1.7：OCR 两级并发调度（文件级 × 页级，纯逻辑）
 import pdf_layout  # PDF 版面后处理：断行重连 + 目录层级还原（独立后处理层，不改冻结内核）
 import subscription_store  # S12a：订阅注册表（落盘，含 last_seen 指纹）
@@ -4390,7 +4391,10 @@ class Handler(BaseHTTPRequestHandler):
             job = Job(list(inputs), target_dir)
             job.state = "running"
             _AUDIO_JOB = job
-        timeout = audio_transcribe.DEFAULT_TIMEOUT
+        # v2.1.12：超时取自 tuning 单一真源（v2.1.10 写成 DEFAULT_TIMEOUT
+        # 显式传入 → 模块里的 tuning 分支永不触发，参数外置实际没生效，
+        # 且与 link/subs 两条入口口径不一致）。看门狗同源。
+        timeout = tuning.transcribe_timeout()
         stop = start_job_watchdog(job, timeout + 10.0)
         result: dict = {}
         try:
@@ -4480,7 +4484,8 @@ class Handler(BaseHTTPRequestHandler):
             job = Job(list(inputs), target_dir)
             job.state = "running"
             _VIDEO_JOB = job
-        timeout = video_transcribe.DEFAULT_TIMEOUT
+        # v2.1.12：同音频路径——超时取自 tuning 单一真源
+        timeout = tuning.video_timeout()
         stop = start_job_watchdog(job, timeout + 10.0)
         result: dict = {}
         try:

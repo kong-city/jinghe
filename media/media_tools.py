@@ -391,18 +391,22 @@ def capabilities() -> dict:
     ``app.py::_api_tools_probe`` 挂到 ``/api/tools/probe`` 的**顶层增量字段**
     ``word_input`` / ``word_export`` 给出；UI 读顶层字段，不读本清单。
     """
+    # v2.1.11：文案漂移治理——三条 reason 都写着「尚未接入/尚未实现」，
+    # 而 S3（音视频转写）、S2b（Word 导出）、S5（链接解析）**均已交付**
+    # （真实状态走顶层增量字段，本占位清单的 enabled 恒 False 是契约要求）。
+    # 契约只锁 enabled，reason 文案无断言 → 可安全更正，避免 API 契约说谎。
     return {
         "media_transcribe": {
             "enabled": False,
-            "reason": "阶段 3 转写后端尚未接入（S3）",
+            "reason": "占位条目：真实状态见顶层增量字段 audio_transcribe / video_transcribe",
         },
         "word_export": {
             "enabled": False,
-            "reason": "阶段 2 二期导出尚未实现（S2b）",
+            "reason": "占位条目：真实状态见顶层增量字段 word_export",
         },
         "link_resolve": {
             "enabled": False,
-            "reason": "链接解析尚未实现（S5）",
+            "reason": "占位条目：真实状态见顶层增量字段 link_resolve",
         },
     }
 

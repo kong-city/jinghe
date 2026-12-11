@@ -54,6 +54,9 @@ C_AI_FG, C_AI_BG = "#501313", "#FCEBEB"
 _ANCHOR_RE = re.compile(
     r"<!--\s*anchor:\s*doc_[0-9a-f]{12}\s*\|\s*block:\s*(\d+)"
     r"(?:\s*\|\s*blocks:\s*([0-9][0-9,\s]*))?\s*-->")
+# v2.1.11：解析精读产物的 <sub> 行（关键词/评分），与 knowledge/toc.py 同格式
+_KW_RE = re.compile(r"关键词：(?P<kw>[^｜|<]*)")
+_SCORE_RE = re.compile(r"评分：(?P<score>[0-9.]+)")
 _CORE_RE = re.compile(r"^-\s+(.*?)（来源块\s*(\d+)）\s*$")
 
 
@@ -61,7 +64,7 @@ _CORE_RE = re.compile(r"^-\s+(.*?)（来源块\s*(\d+)）\s*$")
 # 1. 从 .refine.md 解析核心观点（修订输入基线）
 # --------------------------------------------------------------------------- #
 def parse_core(md_text: str) -> list[dict]:
-    """从精读产物解析核心：``[{"block": N, "text": "..."}, ...]``。
+    """从精读产物解析核心：``[{"block": N, "text": "...", "keywords": [...]}, ...]``。
 
     **兼容两种产物格式**（S8 起精读有两种模式）：
     1. S7 LLM 产物：``- 文本（来源块 N）`` —— 块号来自行尾后缀；
@@ -71,13 +74,17 @@ def parse_core(md_text: str) -> list[dict]:
     B 档合并去重后产生）两种，多块时解析出完整块列表，不丢条目。
 
     只认块号一致的核心，防止解析错位导致修订挂靠到错误块。
+
+    v2.1.11：顺带解析 ``<sub>`` 行里的**关键词**（精读产物由
+    extract_engine 渲染时写出）——修订产物要能生成有用的提纯目录，
+    关键词是分组的唯一依据（没有它全落「其它要点」）。
     """
     lines = md_text.splitlines()
     cores: list[dict] = []
     pending_anchor: int | None = None
     pending_blocks: list[int] | None = None
     in_core_section = False
-    for line in lines:
+    for idx, line in enumerate(lines):
         stripped = line.strip()
         # 只解析「## 核心知识点」区块内的条目，避免把文档信息区的
         # `- 源文件：…` 之类列表项误当成核心
@@ -107,17 +114,55 @@ def parse_core(md_text: str) -> list[dict]:
             text, block = c.group(1).strip(), int(c.group(2))
             if block == pending_anchor:
                 cores.append({"block": block, "text": text,
-                              "blocks": pending_blocks or [block]})
+                              "blocks": pending_blocks or [block],
+                              "keywords": [], "score": None,
+                              "_line": idx + 1})
             pending_anchor = None
             pending_blocks = None
             continue
         if pending_anchor is not None:
             # 格式 2：S8 抽取式产物，块号取自上方 anchor
             cores.append({"block": pending_anchor, "text": body,
-                          "blocks": pending_blocks or [pending_anchor]})
+                          "blocks": pending_blocks or [pending_anchor],
+                          "keywords": [], "score": None,
+                          "_line": idx + 1})
             pending_anchor = None
             pending_blocks = None
+    _attach_sub_lines(lines, cores)
     return cores
+
+
+def _attach_sub_lines(lines: list[str], cores: list[dict]) -> None:
+    """把 ``<sub>`` 行的关键词/评分回填到对应核心条目（就地修改）。
+
+    ``<sub>`` 行紧跟在该条正文之后（extract_engine 的渲染约定），
+    最多往后看 6 行——超出说明格式不符，宁可不填也不猜。
+    """
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if not line.strip().startswith("- "):
+            idx += 1
+            continue
+        # 找这条正文对应的 sub 行
+        for k in range(idx + 1, min(idx + 6, len(lines))):
+            if "<sub" not in lines[k]:
+                continue
+            kw_m = _KW_RE.search(lines[k])
+            sc_m = _SCORE_RE.search(lines[k])
+            keywords = []
+            if kw_m:
+                keywords = [w.strip() for w in re.split(r"[、,，/]", kw_m.group("kw"))
+                            if w.strip()]
+            # 找到紧邻的 core（正文行 → 对应条目）
+            for core in cores:
+                if core.get("_line") == idx + 1:
+                    core["keywords"] = keywords
+                    core["score"] = (float(sc_m.group("score"))
+                                     if sc_m else None)
+                    break
+            break
+        idx += 1
 
 
 # --------------------------------------------------------------------------- #
@@ -239,6 +284,15 @@ def _render_md(cores: list[dict], changes: list[dict], meta: dict) -> str:
         base = "- " + by_block[c["block"]]
         # 先写原文核心，再追加该块的**修改**标记（补写不进核心区）
         lines.append(base)
+        # v2.1.11：写出 <sub> 关键词/评分行——提纯目录（toc.py）靠它分组；
+        #   修订产物此前没有 <sub>，目录分组全落「其它要点」，等于没有目录。
+        bits = []
+        if c.get("keywords"):
+            bits.append("关键词：%s" % "、".join(c["keywords"]))
+        if c.get("score") is not None:
+            bits.append("评分：%.3f" % float(c["score"]))
+        if bits:
+            lines.append("  <sub>%s</sub>" % " ｜ ".join(bits))
         for ch in changes:
             if ch["block"] != c["block"] or ch["type"] != "modify":
                 continue

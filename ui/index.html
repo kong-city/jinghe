@@ -540,11 +540,14 @@
         </div>
         <div id="reviseProgress" class="run-status" role="status" aria-live="polite"></div>
         <div id="reviseResult" class="result-box" hidden>
+          <!-- v2.1.11：修订页提纯目录（与精读页同款；修订产物此前无目录） -->
           <div class="result-head">
             <span class="mono" data-i18n="彩色预览（新增绿 / 修改前红删除线 / 修改后蓝）">彩色预览（新增绿 / 修改前红删除线 / 修改后蓝）</span>
             <button id="btnOpenReviseHtml" class="btn btn-ghost" type="button" data-i18n="打开彩色版">打开彩色版</button>
           </div>
           <iframe id="revisePreviewHtml" class="preview-frame" title="修订彩色预览" sandbox="allow-scripts" data-i18n-title="修订彩色预览"></iframe>
+          <!-- v2.1.11：修订页提纯目录（点击定位到下方符号标记版 md 的对应行） -->
+          <div id="reviseToc" class="refine-toc" hidden></div>
           <details class="md-details" id="reviseMdDetails">
             <summary data-i18n="查看符号标记版（纯文本 md）">查看符号标记版（纯文本 md）
               <label class="sync-toggle" id="reviseSyncWrap" title="勾选后上下两个预览滚动轴同步滚动" data-i18n="同步滚动" data-i18n-title="勾选后上下两个预览滚动轴同步滚动">
