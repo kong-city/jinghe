@@ -159,5 +159,8 @@ class TestAppParallel(unittest.TestCase):
             if (ln.startswith("+") or ln.startswith("-"))
             and not ln.startswith("+++") and not ln.startswith("---")
         ]
-        unexpected = [ln for ln in changed if "__version__" not in ln]
-        self.assertEqual(unexpected, [], "extract.py 主流水线被改动，违反冻结契约")
+        # v2.2.6：用户裁决授权 run 去重（防伪水印），见 tools/frozen_diff.py
+        sys.path.insert(0, str(ROOT / "tools"))
+        from frozen_diff import unexpected_extract_changes
+        unexpected = unexpected_extract_changes(ROOT)
+        self.assertEqual(unexpected, [], "extract.py 出现未授权的冻结内核改动")

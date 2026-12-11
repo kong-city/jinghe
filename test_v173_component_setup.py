@@ -166,9 +166,11 @@ class TestContract(unittest.TestCase):
                               cwd=str(ROOT), capture_output=True, text=True)
         changed = [ln for ln in diff.stdout.splitlines()
                    if ln.startswith("+") and not ln.startswith("+++")]
-        for ln in changed:
-            self.assertIn("__version__", ln,
-                          "extract.py 出现非版本号改动，违反冻结契约：%s" % ln)
+        # v2.2.6：用户裁决授权 run 去重，见 tools/frozen_diff.py
+        sys.path.insert(0, str(ROOT / "tools"))
+        from frozen_diff import unexpected_extract_changes
+        for ln in unexpected_extract_changes(ROOT):
+            self.fail("extract.py 出现未授权的冻结内核改动：%s" % ln)
 
     def test_22_i18n_map_source_of_truth(self):
         """i18n.js 自动段必须完整来自 EN 映射真源——杜绝手工注入被重建冲掉。

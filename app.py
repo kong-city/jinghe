@@ -2216,6 +2216,113 @@ def _pdf_layout_postprocess(job: "Job") -> None:
         job.add("log", "PDF 版面后处理跳过：%s" % exc, raw="")
 
 
+def _clean_text_postprocess(job: "Job") -> None:
+    """PDF 提取文本清洗（v2.2.6）：水印 / 重复 / 乱码 / 版权页 → 干净正文。
+
+    用户裁决（2026-12-12）：剔除 ① 水印+重复+乱码碎片 ② 页眉页脚/CIP
+    版权页/ISBN 行 ③ 只留正文章节；**彻底删除，不要剔除清单**。
+
+    产物落 ``derived/<stem>_干净.md``——不动阶段 1 冻结对账盘
+    ``out/md/*.md``，符合契约「新能力不写 out/md」。
+    """
+    try:
+        import clean_extract  # noqa: F401 - media/ 在 pathex，冻结态可导入
+    except ImportError as exc:
+        job.add("log", "文本清洗跳过（模块缺失）：%s" % exc, raw="")
+        return
+    outdir = Path(job.outdir or "")
+    md_dir = outdir / "md"
+    if not md_dir.is_dir():
+        return
+    derived = media_runtime.ensure_derived(outdir)
+    done = 0
+    for src in sorted(md_dir.glob("*.md")):
+        try:
+            text = src.read_text(encoding="utf-8", errors="replace")
+            if "<!--" not in text or "format: .pdf" not in text:
+                continue
+            # 只处理 PDF 产物
+            header = [ln for ln in text.split("\n") if ln.startswith("<!--")]
+            body = "\n".join(ln for ln in text.split("\n")
+                             if not ln.startswith("<!--"))
+            cleaned = clean_extract.clean_extracted_text(body)
+            if len(cleaned.strip()) < 40:
+                continue
+            target = derived / (src.stem + "_干净.md")
+            if (target.is_file()
+                    and target.read_text(encoding="utf-8", errors="replace")
+                    == "\n".join(header) + "\n\n" + cleaned):
+                done += 1
+                continue
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text("\n".join(header) + "\n\n" + cleaned,
+                           encoding="utf-8")
+            os.replace(str(tmp), str(target))
+            done += 1
+        except Exception as exc:  # noqa: BLE001 - 单件失败不拖垮整批
+            job.add("log", "文本清洗跳过 %s：%s" % (src.name, exc), raw="")
+    if done:
+        job.add("log",
+                "文本清洗完成：%d 个 PDF 产物（落 derived/，水印/版权页已剔除）"
+                % done, raw="")
+
+
+    try:
+        sources = _pdf_layout_sources(job)
+        if not sources:
+            return
+        outdir = Path(job.outdir or "")
+        derived = media_runtime.ensure_derived(outdir)
+        done = 0
+        skipped = 0
+        for src_md, pdf in sources:
+            try:
+                text = src_md.read_text(encoding="utf-8", errors="replace")
+                if not text.strip():
+                    continue
+                # 只处理**阶段 1 的 PDF 产物**（其锚点带 page 键）；
+                # OCR 产物自带真实 page_blocks，无需再切。
+                if "page:" not in text:
+                    skipped += 1
+                    continue
+                info = pdf_paginate.paginate_body(_strip_md_anchors(text), pdf)
+                if not info["ok"]:
+                    skipped += 1
+                    job.add("log", "页码定位跳过：%s（%s）"
+                            % (pdf.name, info["reason"]), raw="")
+                    continue
+                payload = pdf_paginate.render_paginated(text, pdf, info)
+                if not payload:
+                    skipped += 1
+                    continue
+                target = derived / (pdf.stem + "_逐页.md")
+                if (target.is_file()
+                        and target.read_text(encoding="utf-8",
+                                             errors="replace") == payload):
+                    done += 1
+                    continue
+                tmp = target.with_name(target.name + ".tmp")
+                try:
+                    tmp.write_text(payload, encoding="utf-8")
+                    os.replace(tmp, target)
+                finally:
+                    if tmp.exists():
+                        try:
+                            tmp.unlink()
+                        except OSError:
+                            pass
+                done += 1
+            except Exception as exc:  # 单件失败不影响整批
+                job.add("log", "页码定位跳过：%s（%s）" % (pdf.name, exc), raw="")
+        if done:
+            job.add("log", "页码定位完成：%d 个 PDF 按真实页边界重建块%s"
+                    % (done, ("（%d 个未对齐，保留原样）" % skipped) if skipped
+                       else ""), raw="")
+    except Exception as exc:
+        # 任何异常都不影响主任务状态
+        job.add("log", "页码定位后处理跳过：%s" % exc, raw="")
+
+
 def _error_tail(lines: list[str]) -> str:
     for line in reversed(lines):
         if line.startswith("[ERROR]"):
@@ -2359,6 +2466,8 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
             # PDF 真实页码定位（独立后处理层）：把 page 从块序号纠正为真实页码。
             # 同样落 derived/，绝不改写阶段 1 冻结对账盘。
             _pdf_paginate_postprocess(job)
+            # v2.2.6：PDF 提取文本清洗（水印/乱码/版权页 → 干净正文）
+            _clean_text_postprocess(job)
     except Exception as exc:
         # 兜底异常路径：state 必须落为 failed，不能残留 "running"。
         # 只处理「任务体抛出未捕获异常」，正常 done/cancelled/failed 判定不受影响。

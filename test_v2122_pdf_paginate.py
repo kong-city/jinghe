@@ -197,10 +197,19 @@ class TestWiring(unittest.TestCase):
                                "SPEC.md", "test_extract.py"],
                               cwd=str(ROOT), capture_output=True, text=True,
                               encoding="utf-8", errors="replace").stdout
-        changed = [ln for ln in diff.splitlines()
-                   if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))
-                   and "__version__" not in ln and "版本" not in ln]
-        self.assertEqual(changed, [], "冻结文件出现非版本号改动：%r" % changed[:5])
+        # v2.2.6：用户裁决授权 run 去重（见 tools/frozen_diff.py）；
+        # SPEC.md / test_extract.py 仍严格零改动。
+        import sys as _sys
+        _sys.path.insert(0, str(ROOT / "tools"))
+        from frozen_diff import unexpected_extract_changes
+        changed = unexpected_extract_changes(ROOT)
+        self.assertEqual(changed, [], "extract.py 出现未授权改动：%r" % changed[:5])
+        for other in ("SPEC.md", "test_extract.py"):
+            d = subprocess.run(["git", "diff", "HEAD", "--", other],
+                               cwd=str(ROOT), capture_output=True, text=True).stdout
+            bad = [ln for ln in d.splitlines()
+                   if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---"))]
+            self.assertEqual(bad, [], "%s 出现改动" % other)
 
     def test_10_derived_only(self):
         """新产物只落 derived/，不写 out/md/。"""

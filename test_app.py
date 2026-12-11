@@ -5024,9 +5024,11 @@ class AppContractTest(unittest.TestCase):
         changed = [ln for ln in diff.splitlines()
                    if (ln.startswith("+") or ln.startswith("-"))
                    and not ln.startswith(("+++", "---"))]
-        for ln in changed:
-            self.assertIn("__version__", ln,
-                          "extract.py 只允许版本号变更，实际改动：%s" % ln)
+        # v2.2.6：用户裁决授权 run 去重（防伪水印），见 tools/frozen_diff.py
+        sys.path.insert(0, str(ROOT / "tools"))
+        from frozen_diff import unexpected_extract_changes
+        for ln in unexpected_extract_changes(ROOT):
+            self.fail("extract.py 出现未授权的冻结内核改动：%s" % ln)
         asrc = (ROOT / "app.py").read_text(encoding="utf-8")
         self.assertIn('path == "/api/link/inspect"', asrc)
         self.assertIn('path == "/api/media/run"', asrc)

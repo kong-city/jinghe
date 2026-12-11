@@ -48,7 +48,7 @@ from pathlib import Path
 
 # 软件版本（语义化）。注意与 SPEC.md 的「规格版本」（v2.x）区分：
 # 规格版本随文档修订递增，软件版本随功能交付递增，两者不同步。
-__version__ = "2.2.5"
+__version__ = "2.2.6"
 
 # 转换器依赖解析顺序（打包调整，让依赖真正跟着包走）：
 #   1) 随包分发的 vendor/md_convert.py —— 相对本脚本位置解析，整个目录可移动到任意机器
@@ -1426,14 +1426,46 @@ def _pdf_text_runs(blob: bytes, font_maps: dict[str, dict[int, str]],
     return runs, miss_total
 
 
+def _dedup_overlapping_runs(runs: list[tuple[float, float, str]]) \
+        -> tuple[list[tuple[float, float, str]], int]:
+    """折叠「同一坐标、同一文本」的重复 run（出版社防伪水印）。
+
+    v2.2.6：实测某书 PDF 把 `www.epubit.com.cn` 在**同一坐标**重复绘制
+    40～100 次（叠加成深色水印）；PyMuPDF 类解析器会去重，而这里此前
+    忠实保留每一次绘制 → 合并成行时串成连续 2,139 次水印，整篇 92KB
+    里水印占 95%，正文被淹没，质量门禁还因为全是 ASCII 而放行。
+
+    判定条件（三者同时满足才折叠，**不误伤正文里合法的重复词**）：
+    1. x 坐标相同（容差 0.5）
+    2. y 坐标相同（容差 0.5）
+    3. 文本完全相同
+    只保留首个；不同位置的相同文本（如表格里重复的列名）一律保留。
+    """
+    kept: list[tuple[float, float, str]] = []
+    seen: dict[tuple, int] = {}
+    removed = 0
+    for x, y, text in runs:
+        # 用 0.5 量化坐标做 key（避免浮点抖动），同时保留原值给排版用
+        key = (round(x * 2) / 2, round(y * 2) / 2, text)
+        if key in seen:
+            removed += 1
+            continue
+        seen[key] = len(kept)
+        kept.append((x, y, text))
+    return kept, removed
+
+
 def _pdf_runs_to_text(runs: list[tuple[float, float, str]]) -> str:
     """把文本块按「行基线」聚成行：同 y（容差 2）合成一行，行内按 x 排序。
 
     阅读方向由流内首/末块的 y 走向判断：WPS 用 `1 0 0 -1 cm` 翻转坐标系，
     行基线随内容自顶向下递增；常规 PDF 自顶向下递减。
+
+    v2.2.6：先折叠同坐标重叠 run（防伪水印），再做行聚合。
     """
     if not runs:
         return ""
+    runs, _removed = _dedup_overlapping_runs(runs)
     asc = runs[0][1] <= runs[-1][1]
     ordered = sorted(runs, key=lambda r: (r[1] if asc else -r[1], r[0]))
     lines: list[list[tuple[float, float, str]]] = [[ordered[0]]]
