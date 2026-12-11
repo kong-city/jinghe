@@ -66,6 +66,14 @@ _FPS_RE = re.compile(r"\b([0-9]+(?:\.[0-9]+)?)\s*fps\b", re.I)
 _SRT_TIME_RE = re.compile(
     r"(\d{2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*"
     r"(\d{2}):(\d{2}):(\d{2})[,.](\d{1,3})")
+# v2.2.4：**已知**的 SRT/ASS 内联格式标签。
+# 此前用 r"<[^>]+>" 剥离所有尖括号内容 → 正文里字面的 `<` `>` 也被删掉
+# （"a < b" 变成 "a  b"），而产物却声明「原文，未改写语义」——
+# 声明与行为矛盾。字面不等号属于正文，必须保留；未知标签也保留
+# （宁可留一个标签，不可删掉正文）。
+_SRT_TAG_RE = re.compile(
+    r"</?(?:i|b|u|s|r|rt|font|c|span|p|br)(?:\s[^>]*)?/?>"
+    r"|{\\[^}]*}", re.IGNORECASE)
 
 STATUS_OK = "成功"
 STATUS_UNSUPPORTED = "不支持"
@@ -345,8 +353,9 @@ def parse_srt(text: str) -> list[dict]:
         content = " ".join(lines[idx + 1:]).strip()
         if not _valid_pair(start, end) or not content:
             continue
-        # 去掉 SRT 内联标签，但保留文字本身（不改写语义）
-        content = re.sub(r"<[^>]+>", "", content).strip()
+        # 去掉 SRT/ASS 内联格式标签，但**保留文字本身**（含字面的 < >）：
+        # 只剥已知标签，未知标签与字面不等号都不动——正文不改写。
+        content = _SRT_TAG_RE.sub("", content).strip()
         if content:
             out.append({"start": start, "end": end,
                         "text": content[:MAX_TEXT_CHARS]})
@@ -653,7 +662,10 @@ def _render_md(src: Path, ext: str, segments: list[dict], subtitles: list[dict],
              "- 帧率：%s" % (streams["fps"] or "未探测到"),
              "- 视频流：%s" % (streams["video_stream"] or "未探测到"),
              "- 音频流：%s" % (streams["audio_stream"] or "未检测到音轨"),
-             "- 内嵌字幕轨：%d 条%s" % (
+             # v2.2.4：subtitle_count 是**字幕流条数**（1 个流可能装着
+             # 数百条字幕），此前渲染成「N 条」与下方「已导出 N 条」混淆，
+             # 两个数字都叫"条"却含义不同。此处明确写「N 个字幕轨」。
+             "- 内嵌字幕轨：%d 个%s" % (
                  streams["subtitle_count"],
                  ("（%s）" % streams["subtitle_stream"]
                   if streams["subtitle_stream"] else "")),
@@ -695,7 +707,10 @@ def _render_md(src: Path, ext: str, segments: list[dict], subtitles: list[dict],
                   "> 本区块不写占位正文；未识别到语音时不伪造转写内容。", ""]
     lines += ["## 画面 / 字幕", ""]
     if subtitles:
-        lines += ["- 内嵌字幕轨已导出，共 %d 条（原文，未改写语义）：" % len(subtitles), ""]
+        # v2.2.4：声明与行为对齐——此前写「原文，未改写语义」，但实现会
+        # 剥掉内联格式标签（字面 < > 已改为保留）。如实写明剥了什么。
+        lines += ["- 内嵌字幕轨已导出，共 %d 条（机械导出；仅剥离内联格式"
+                  "标签，文字本身未改写）：" % len(subtitles), ""]
         base = len(segments)
         for idx, sub in enumerate(subtitles, 1):
             start, end = format_timestamp(sub["start"]), format_timestamp(sub["end"])

@@ -330,8 +330,13 @@ def parse_md_entries(md_text: str, *, source_file: str = "") -> dict:
     return {"doc_id": doc_id, "sha256": sha256, "src": src, "entries": entries}
 
 
-def ingest_md(kb_dir, md_path, *, include_ai=False, allowed_roots=None) -> dict:
-    """把一份产物 md 入库（幂等去重）。"""
+def ingest_md(kb_dir, md_path, *, include_ai=False, allowed_roots=None,
+              text=None) -> dict:
+    """把一份产物 md 入库（幂等去重）。
+
+    v2.2.4：``text`` 可选——调用方（ingest_dir）已读过一遍时可直接传入，
+    省掉第二次磁盘读。
+    """
     p = Path(md_path)
     err = _check_allowed(p, allowed_roots)
     if err:
@@ -339,7 +344,8 @@ def ingest_md(kb_dir, md_path, *, include_ai=False, allowed_roots=None) -> dict:
     if not p.is_file():
         return {"ok": False, "error": "文件不存在", "file": str(p)}
 
-    text = p.read_text(encoding="utf-8", errors="replace")
+    if text is None:
+        text = p.read_text(encoding="utf-8", errors="replace")
     parsed = parse_md_entries(text, source_file=str(p))
     init_kb(kb_dir)
     conn = _connect(kb_dir)
@@ -437,8 +443,25 @@ def ingest_dir(kb_dir, product_dir, *, include_ai=False, allowed_roots=None) -> 
             continue
         if p.is_file():
             mds.append(p)
+    # v2.2.4：同一 doc_id 的多个产物（阶段 1 的 md/、derived/*_目录与连贯.md、
+    # derived/*_逐页.md）**块锚点 id 相同**（id = doc_id#block），入库按 id 去重、
+    # 先到先得。此前按路径排序 → 「目录与连贯」(U+76EE) < 「逐页」(U+9010)，
+    # 于是**版面产物抢下 #1**，而它的 page 是块序号（错的）；逐页产物只能拿到
+    # #2..#N。结果：知识库里 #1 的 locator 指向整篇（line 1..287）而非第 1 页。
+    #
+    # 修法：**锚点块数多的先入库**（逐页产物 73 块 > 版面 1 块 > 阶段 1 1 块），
+    # 让信息最全的那份占位。不改 id key、不改写库语义 —— 其余产物照常入库，
+    # 仍能补上独有的块（ref_count 累加语义不变）。
+    ordered = []
+    for p in mds:
+        try:
+            n = p.read_text(encoding="utf-8", errors="replace").count("<!-- anchor:")
+        except OSError:
+            n = 0
+        ordered.append((p, n))
+    ordered.sort(key=lambda x: (-x[1], str(x[0])))
     results = []
-    for m in mds:
+    for m, _n in ordered:
         r = ingest_md(kb_dir, m, include_ai=include_ai, allowed_roots=allowed_roots)
         results.append(r)
     ok_n = sum(1 for r in results if r.get("ok"))

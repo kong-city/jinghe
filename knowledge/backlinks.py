@@ -62,6 +62,10 @@ def _normalize(text: str) -> str:
 # content_hash 只能发现「逐字抄录」，这个能发现「提纯自哪一篇」。
 _SOURCE_DOC_RE = re.compile(r"doc_[0-9a-f]{12}")
 
+# v2.2.4：单条 SQL 的绑定变量上限。本机 SQLite 3.53 是 32766，旧版是 999。
+# 取 900 一批：既远低于任何版本的默认上限，又不至于把查询拆得太碎。
+_SQL_MAX_VARS = 900
+
 
 def source_refs(body: str) -> list[str]:
     """从块正文里扫出它引用的源文档 doc_id（去重、保序）。"""
@@ -93,6 +97,18 @@ def _rows_to_items(rows) -> list[dict]:
     return out
 
 
+def _chunked(values: list, size: int = _SQL_MAX_VARS):
+    """把待绑定变量切成每批 ≤ size 个（避开 SQLite 变量数上限）。
+
+    v2.2.4：单条 SQL 的绑定变量有上限（本机 SQLite 3.53 是 32766，
+    旧版是 999）。文档块数上万时，直接把全部 hash 拼进 ``IN (...)``
+    会抛 ``sqlite3.OperationalError``——而这里原先**没有 try**，
+    于是端点直接 500（用户看到的是「反链查询失败」而不是空结果）。
+    """
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
+
+
 def backlinks_for_doc(kb_dir, doc_id: str, *, limit: int = 100) -> dict:
     """查「文档 doc_id 被哪些其它文档引用」。
 
@@ -118,12 +134,18 @@ def backlinks_for_doc(kb_dir, doc_id: str, *, limit: int = 100) -> dict:
         if not hashes:
             return {"ok": True, "mode": "empty", "doc_id": doc_id,
                     "count": 0, "refs": []}
-        placeholders = ",".join("?" for _ in hashes)
-        rows = conn.execute(
-            "SELECT id, doc_id, block, locator, body, source_file, sha256 "
-            "FROM entries WHERE content_hash IN (%s) AND doc_id<>? "
-            "ORDER BY doc_id, block LIMIT ?" % placeholders,
-            list(hashes) + [doc_id, max(1, int(limit)) * 10]).fetchall()
+        # v2.2.4：分批做 IN 查询（块数上万时一次拼会超 SQLite 变量上限）。
+        # 每批仍带 LIMIT（防极端情况把整库拉进内存）；分组与截断在合并后做，
+        # 与原单次查询的语义一致（只有匹配行极多时计数会略偏）。
+        rows = []
+        per_batch = max(1, int(limit)) * 10
+        for batch in _chunked(hashes):
+            ph = ",".join("?" for _ in batch)
+            rows.extend(conn.execute(
+                "SELECT id, doc_id, block, locator, body, source_file, sha256 "
+                "FROM entries WHERE content_hash IN (%s) AND doc_id<>? "
+                "ORDER BY doc_id, block LIMIT ?" % ph,
+                list(batch) + [doc_id, per_batch]).fetchall())
         # 按引用方文档分组：同一文档的多个引用块合并计数
         grouped: dict[str, dict] = {}
         for r in rows:
@@ -171,21 +193,26 @@ def backlinks_map(kb_dir, entry_ids, *, limit_per_entry: int = 20) -> dict:
     conn = _connect(kb_dir)
     try:
         _ensure_hash_index(conn)
-        placeholders = ",".join("?" for _ in ids)
-        own = conn.execute(
-            "SELECT id, doc_id, content_hash, body FROM entries WHERE id IN (%s)"
-            % placeholders, ids).fetchall()
+        # v2.2.4：ids 与 hashes 都分批（大批量时一次拼会超 SQLite 变量上限）
+        own = []
+        for batch in _chunked(ids):
+            ph = ",".join("?" for _ in batch)
+            own.extend(conn.execute(
+                "SELECT id, doc_id, content_hash, body FROM entries "
+                "WHERE id IN (%s)" % ph, list(batch)).fetchall())
         if not own:
             return {}
         # 本批涉及的所有 hash → 到**全库**查同 hash 的块
         hashes = sorted({r["content_hash"] for r in own if r["content_hash"]})
         if not hashes:
             return {}
-        ph = ",".join("?" for _ in hashes)
-        peers = conn.execute(
-            "SELECT id, doc_id, block, locator, body, source_file, sha256, "
-            "content_hash FROM entries WHERE content_hash IN (%s) "
-            "ORDER BY doc_id, block" % ph, hashes).fetchall()
+        peers = []
+        for batch in _chunked(hashes):
+            ph = ",".join("?" for _ in batch)
+            peers.extend(conn.execute(
+                "SELECT id, doc_id, block, locator, body, source_file, "
+                "sha256, content_hash FROM entries WHERE content_hash "
+                "IN (%s) ORDER BY doc_id, block" % ph, list(batch)).fetchall())
         by_hash: dict[str, list] = {}
         for p in peers:
             by_hash.setdefault(p["content_hash"], []).append(p)
@@ -216,20 +243,25 @@ def _source_refs_for_ids(conn, ids: list[str]) -> dict:
     """
     if not ids:
         return {}
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        "SELECT id, doc_id, body FROM entries WHERE id IN (%s)"
-        % placeholders, ids).fetchall()
+    # v2.2.4：分批（ids 与 src_ids 都可能超 SQLite 变量上限）
+    rows = []
+    for batch in _chunked(ids):
+        ph = ",".join("?" for _ in batch)
+        rows.extend(conn.execute(
+            "SELECT id, doc_id, body FROM entries WHERE id IN (%s)"
+            % ph, list(batch)).fetchall())
     out: dict[str, list] = {}
     for r in rows:
         src_ids = source_refs(r["body"])
         if not src_ids:
             continue
-        src_ph = ",".join("?" for _ in src_ids)
-        peers = conn.execute(
-            "SELECT id, doc_id, block, locator, body, source_file, sha256 "
-            "FROM entries WHERE doc_id IN (%s) ORDER BY doc_id, block "
-            "LIMIT 200" % src_ph, src_ids).fetchall()
+        peers = []
+        for batch in _chunked(src_ids):
+            src_ph = ",".join("?" for _ in batch)
+            peers.extend(conn.execute(
+                "SELECT id, doc_id, block, locator, body, source_file, sha256 "
+                "FROM entries WHERE doc_id IN (%s) ORDER BY doc_id, block "
+                "LIMIT 200" % src_ph, list(batch)).fetchall())
         items = []
         for p in peers:
             item = _rows_to_items([p])[0]
