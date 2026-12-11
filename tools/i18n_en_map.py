@@ -386,4 +386,33 @@ EN = {
     "功能": "Features",
     # v2.0.2：「帮助 → 关于精核」整页入口的 aria 标签
     "关于精核": "About Jinghe",
+    # v2.2.5：设置页「可调参数」区（OCR 倍率 / 阈值 / 超时 / 页级并行）
+    "可调参数": "Tunable parameters",
+    "影响 OCR 识别质量与音视频处理的耗时上限。留空或越界会自动回退到默认值。优先级：系统环境变量 JINGHE_* 高于此处设置。": "Controls OCR quality and the time limit for audio/video processing. Empty or out-of-range values fall back to defaults. Priority: system environment variables JINGHE_* override these.",
+    "OCR 渲染倍率": "OCR render scale",
+    "越大越清晰也越慢；默认 1.5（比 2.0 快约 22%，字符仅少 2.9%）": "Higher is clearer but slower; default 1.5 (about 22% faster than 2.0, only 2.9% fewer characters)",
+    "OCR 低置信阈值": "OCR low-confidence threshold",
+    "低于此值的页面只提示不阻断；默认 0.60": "Pages below this are only flagged, not blocked; default 0.60",
+    "OCR 单文件超时（秒）": "OCR per-file timeout (seconds)",
+    "扫描件页数多时可能需要调高；默认 900": "Raise this for scanned files with many pages; default 900",
+    "音频转写超时（秒）": "Audio transcription timeout (seconds)",
+    "转写长音频时需要；默认 900": "Needed for long audio; default 900",
+    "视频处理超时（秒）": "Video processing timeout (seconds)",
+    "视频还要抽轨与导字幕，比音频慢；默认 1800": "Video also extracts audio and exports subtitles, so it is slower than audio; default 1800",
+    "OCR 页级并行": "OCR page-level parallelism",
+    "默认按 CPU 核数自动判定；低核机器串行反而更快": "Decided by CPU core count by default; serial is actually faster on low-core machines",
+    "自动（按核数判定）": "Auto (by core count)",
+    "强制开启": "Always on",
+    "强制关闭": "Always off",
+    # v2.2.5：原生菜单 / 页头按钮文案——i18n_convert.py 扫 index.html 时会
+    # 把它们收进待翻译清单，此前不在 EN 里 → 一旦重跑 convert 就会让
+    # test_16（pending ⊆ EN）变红。补齐以免"重跑脚本就炸测试"。
+    "文件": "File",
+    "编辑": "Edit",
+    "视图": "View",
+    "帮助": "Help",
+    "中": "ZH",
+    "浅": "Light",
+    "工作流阶段": "Workflow stages",
+    "应用菜单": "Application menu",
 }

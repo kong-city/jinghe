@@ -652,6 +652,72 @@
         </div>
       </section>
 
+      <!-- v2.2.5：可调参数（OCR 倍率 / 阈值 / 超时 / 页级并行）。
+           此前只能改 JINGHE_* 环境变量；这里让用户直接在界面里调。
+           区间由后端 /api/state 的 tuning 段下发，前端不硬编码。 -->
+      <section class="card">
+        <div class="card-title" data-i18n="可调参数">可调参数</div>
+        <div class="card-sub" data-i18n="影响 OCR 识别质量与音视频处理的耗时上限。留空或越界会自动回退到默认值。优先级：系统环境变量 JINGHE_* 高于此处设置。">影响 OCR 识别质量与音视频处理的耗时上限。留空或越界会自动回退到默认值。优先级：系统环境变量 JINGHE_* 高于此处设置。</div>
+        <div class="set-list">
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="OCR 渲染倍率">OCR 渲染倍率</b>
+              <em data-i18n="越大越清晰也越慢；默认 1.5（比 2.0 快约 22%，字符仅少 2.9%）">越大越清晰也越慢；默认 1.5（比 2.0 快约 22%，字符仅少 2.9%）</em>
+            </span>
+            <input class="text-input set-num" type="number" id="setOcrScale"
+                    spellcheck="false" autocomplete="off">
+          </label>
+
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="OCR 低置信阈值">OCR 低置信阈值</b>
+              <em data-i18n="低于此值的页面只提示不阻断；默认 0.60">低于此值的页面只提示不阻断；默认 0.60</em>
+            </span>
+            <input class="text-input set-num" type="number" id="setOcrLowConf"
+                    spellcheck="false" autocomplete="off">
+          </label>
+
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="OCR 单文件超时（秒）">OCR 单文件超时（秒）</b>
+              <em data-i18n="扫描件页数多时可能需要调高；默认 900">扫描件页数多时可能需要调高；默认 900</em>
+            </span>
+            <input class="text-input set-num" type="number" id="setOcrTimeout"
+                    spellcheck="false" autocomplete="off">
+          </label>
+
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="音频转写超时（秒）">音频转写超时（秒）</b>
+              <em data-i18n="转写长音频时需要；默认 900">转写长音频时需要；默认 900</em>
+            </span>
+            <input class="text-input set-num" type="number" id="setTranscribeTimeout"
+                    spellcheck="false" autocomplete="off">
+          </label>
+
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="视频处理超时（秒）">视频处理超时（秒）</b>
+              <em data-i18n="视频还要抽轨与导字幕，比音频慢；默认 1800">视频还要抽轨与导字幕，比音频慢；默认 1800</em>
+            </span>
+            <input class="text-input set-num" type="number" id="setVideoTimeout"
+                    spellcheck="false" autocomplete="off">
+          </label>
+
+          <label class="set-row">
+            <span class="set-text">
+              <b data-i18n="OCR 页级并行">OCR 页级并行</b>
+              <em data-i18n="默认按 CPU 核数自动判定；低核机器串行反而更快">默认按 CPU 核数自动判定；低核机器串行反而更快</em>
+            </span>
+            <select class="text-input set-wide" id="setPageParallel">
+              <option value="" data-i18n="自动（按核数判定）">自动（按核数判定）</option>
+              <option value="1" data-i18n="强制开启">强制开启</option>
+              <option value="0" data-i18n="强制关闭">强制关闭</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
       <!-- S7d：精读后端配置（本机 ollama / 云端兼容端点，客户自选） -->
       <section class="card">
         <div class="card-title" data-i18n="精读后端">精读后端</div>

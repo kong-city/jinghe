@@ -97,11 +97,94 @@ def page_parallel_flag() -> str:
 
 
 def describe() -> dict:
-    """导出当前全部参数（供诊断/日志，不暴露敏感信息）。"""
+    """导出当前全部参数（供诊断/日志与设置页，不暴露敏感信息）。
+
+    v2.2.5：附带合法区间（min/max）与步长建议，让设置页不必在前端硬编码
+    范围——**后端是唯一真源**，前端只读这里的区间。
+    """
     out = {}
     for name in _DEFAULTS:
+        lo, hi = _RANGES[name]
         out[name] = {"value": get(name), "env": _ENV_NAMES[name],
-                     "default": _DEFAULTS[name]}
+                     "default": _DEFAULTS[name], "min": lo, "max": hi}
     out["page_parallel"] = {"value": page_parallel_flag(),
-                            "env": "JINGHE_OCR_PAGE_PARALLEL", "default": ""}
+                            "env": "JINGHE_OCR_PAGE_PARALLEL", "default": "",
+                            "min": "", "max": ""}
+    return out
+
+
+def normalize(name: str, value) -> float:
+    """把外部输入收敛成合法值（越界/非法 → 默认值）。
+
+    v2.2.5：设置页与后端共用这一套收敛规则，UI 显示的生效值与
+    实际生效值因此永远一致。
+    """
+    if name not in _DEFAULTS:
+        raise KeyError("未知参数：%s" % name)
+    default = _DEFAULTS[name]
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return default
+    lo, hi = _RANGES[name]
+    if val < lo or val > hi:
+        return default
+    return val
+
+
+def apply_overrides(values: dict, *, override_env: bool = True) -> dict:
+    """把用户设置写进 os.environ（进程内立即生效），返回实际生效值。
+
+    v2.2.5：让 GUI 能改参数（此前只能改 ``JINGHE_*`` 环境变量）。
+
+    优先级规则（**环境变量优先于界面设置**）：
+    - ``override_env=False``（启动时用）：只在环境变量**未设置**时应用界面值，
+      这样用户在系统里显式设的 ``JINGHE_*`` 不会被界面设置悄悄盖掉；
+    - ``override_env=True``（用户刚在界面点保存）：以界面值为准并写回
+      环境变量——用户刚刚明确表达的就是这个意图。
+
+    ``page_parallel`` 是三态开关（空 = 按核数自动判定），单独处理。
+    """
+    out: dict = {}
+    if not isinstance(values, dict):
+        return out
+    for name in _DEFAULTS:
+        if name not in values:
+            continue
+        val = normalize(name, values[name])
+        env_name = _ENV_NAMES[name]
+        if not override_env and os.environ.get(env_name, "").strip():
+            # 环境变量已显式设置 → 保持它，界面值不覆盖
+            out[name] = get(name)
+            continue
+        os.environ[env_name] = ("%g" % val)
+        out[name] = get(name)
+    if "page_parallel" in values:
+        raw = str(values["page_parallel"]).strip().lower()
+        flag = raw if raw in ("1", "true", "on", "yes", "0", "false", "off", "no") else ""
+        env_name = "JINGHE_OCR_PAGE_PARALLEL"
+        if override_env or not os.environ.get(env_name, "").strip():
+            os.environ[env_name] = flag
+        out["page_parallel"] = page_parallel_flag()
+    return out
+
+
+def reset_overrides() -> dict:
+    """清除**本进程内**的参数覆盖，回到默认值。
+
+    v2.2.5：「恢复默认」需要真正回到默认，而不只是把设置文件清空——
+    参数是从环境变量读的，只清设置文件不会改变已生效的值。
+    注意：只删本进程的 os.environ，**不动系统环境变量**
+    （用户自己设的 JINGHE_* 下次启动仍然生效，仍优先于界面设置）。
+    """
+    for name in _DEFAULTS:
+        os.environ.pop(_ENV_NAMES[name], None)
+    os.environ.pop("JINGHE_OCR_PAGE_PARALLEL", None)
+    return current_values()
+
+
+def current_values() -> dict:
+    """当前生效的全部参数值（供设置页回填）。"""
+    out = {name: get(name) for name in _DEFAULTS}
+    out["page_parallel"] = page_parallel_flag()
     return out

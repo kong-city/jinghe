@@ -39,7 +39,7 @@ jobs:
         run: python -m py_compile app.py extract.py tools/check_release.py
 
       - name: 全量单元测试（源码，不用 exe）
-        run: python -m unittest -v test_extract test_app test_kb test_components test_v10_features test_iterate test_subscription test_scheduler test_ui_layout test_smoke_harness test_v140_fixes test_v150_t4 test_v150_ocr test_v160_features test_v161_manifest test_v162_layout test_v163_features test_v164_i18n test_i18n_runtime test_ui_runtime test_ui_experience_runtime test_ui_layout_runtime test_v171_about_theme test_v171_arch_optimizations test_v172_ocr_quality test_v173_component_setup test_v176_titlebar_components test_v177_nav_icon_theme test_v178_pdf_layout test_v179_layout_robustness test_v180_vc_runtime test_v181_mirror_sources test_v182_environment_retry test_v183_titlebar_color_sync test_v184_sidebar_tree test_v185_domestic_channels test_v191_uninstall_cleanup test_v201_about_dialog test_v203_menu_merge test_v204_drop_security test_v205_route_dedup test_v210_ocr_quality test_v211_ocr_traceability test_v220_backlinks test_v212_refine_toc test_v214_search_explain test_v216_pipeline_purity test_v217_ocr_parallel test_v218_ocr_tuning test_v219_error_tail test_v2110_tuning test_v2111_revise_toc test_v2111b_tuning_effective test_v2122_pdf_paginate test_v2123_cli_reentry test_v2124_fix_batch
+        run: python -m unittest -v test_extract test_app test_kb test_components test_v10_features test_iterate test_subscription test_scheduler test_ui_layout test_smoke_harness test_v140_fixes test_v150_t4 test_v150_ocr test_v160_features test_v161_manifest test_v162_layout test_v163_features test_v164_i18n test_i18n_runtime test_ui_runtime test_ui_experience_runtime test_ui_layout_runtime test_v171_about_theme test_v171_arch_optimizations test_v172_ocr_quality test_v173_component_setup test_v176_titlebar_components test_v177_nav_icon_theme test_v178_pdf_layout test_v179_layout_robustness test_v180_vc_runtime test_v181_mirror_sources test_v182_environment_retry test_v183_titlebar_color_sync test_v184_sidebar_tree test_v185_domestic_channels test_v191_uninstall_cleanup test_v201_about_dialog test_v203_menu_merge test_v204_drop_security test_v205_route_dedup test_v210_ocr_quality test_v211_ocr_traceability test_v220_backlinks test_v212_refine_toc test_v214_search_explain test_v216_pipeline_purity test_v217_ocr_parallel test_v218_ocr_tuning test_v219_error_tail test_v2110_tuning test_v2111_revise_toc test_v2111b_tuning_effective test_v2122_pdf_paginate test_v2123_cli_reentry test_v2124_fix_batch test_v2125_tuning_ui
 
       - name: 发版一致性门禁
         run: python tools/check_release.py --no-exe
@@ -85,6 +85,18 @@ jobs:
       - name: 安装 Electron 依赖（npm ci 按 lock 精确还原）
         working-directory: electron
         run: npm ci --no-audit --no-fund
+
+      # ---- 前端 JS 语法检查（v2.2.5 新增）---------------------------------
+      # 教训：v2.1.11 引入过一个多余右括号，**跨 4 个版本没被发现**——
+      # CI 只跑 Python 测试，测不到 JS；而一个语法错误会让整个 app.js
+      # 无法执行 → **前端白屏**（后端 API 全部正常，最难察觉）。
+      # 这里在打包前就 fail-fast，省掉整套 Electron 构建的时间。
+      - name: 前端 JS 语法检查
+        run: |
+          node --check ui/app.js
+          node --check ui/i18n.js
+          node --check electron/main.js
+          node --check electron/preload.js
 
       - name: 放置后端 exe 到打包目录
         shell: pwsh

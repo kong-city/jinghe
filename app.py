@@ -1458,6 +1458,11 @@ DEFAULT_SETTINGS = {
     # 之后不再弹。只为减少操作步骤，不改变「绝不主动下载」红线——
     # 向导里的安装仍逐一走用户点击 → install() → 令牌。
     "component_setup_done": False,
+    # v2.2.5：可调参数（OCR 倍率 / 阈值 / 超时 / 页级并行）。
+    # 此前只能经 JINGHE_* 环境变量改；现在 GUI 也能改。
+    # 空 dict = 全部用 tuning 模块的默认值。
+    # 优先级：**环境变量 > 界面设置**（见 tuning.apply_overrides）。
+    "tuning": {},
 }
 _SETTINGS_LOCK = threading.Lock()
 _SETTINGS_CACHE: dict | None = None
@@ -1488,6 +1493,22 @@ def _validate_settings(data: object) -> dict:
     if "default_indir" in data:
         val = data["default_indir"]
         out["default_indir"] = val.strip() if isinstance(val, str) else ""
+    # v2.2.5：可调参数段——收敛到合法区间（越界/非法 → 默认值）
+    if "tuning" in data:
+        raw = data["tuning"]
+        if isinstance(raw, dict):
+            vals = {}
+            for name in tuning._DEFAULTS:
+                if name in raw:
+                    try:
+                        vals[name] = tuning.normalize(name, raw[name])
+                    except KeyError:
+                        continue
+            if "page_parallel" in raw:
+                flag = str(raw["page_parallel"]).strip().lower()
+                vals["page_parallel"] = flag if flag in (
+                    "1", "true", "on", "yes", "0", "false", "off", "no") else ""
+            out["tuning"] = vals
     return out
 
 
@@ -1524,6 +1545,24 @@ def _save_settings(data: object) -> dict:
         except OSError as exc:
             _append_log("[ERROR] 保存设置失败：%r" % (exc,))
     return dict(clean)
+
+
+def _apply_tuning_settings(*, override_env: bool = False) -> dict:
+    """把设置里的可调参数注入环境变量（v2.2.5）。
+
+    ``override_env=False`` 用于启动：只在环境变量未设置时应用界面值，
+    保住「用户显式设的 JINGHE_* 优先」的直觉。
+    ``override_env=True`` 用于用户刚在界面点保存：以界面值为准。
+    """
+    settings = _load_settings()
+    vals = settings.get("tuning") or {}
+    if not isinstance(vals, dict) or not vals:
+        return {}
+    applied = tuning.apply_overrides(vals, override_env=override_env)
+    if applied:
+        _append_log("[INFO] 可调参数已应用：%s" % (
+            ", ".join("%s=%s" % (k, applied[k]) for k in sorted(applied)),))
+    return applied
 
 
 def _touch_heartbeat() -> None:
@@ -3259,6 +3298,9 @@ class Handler(BaseHTTPRequestHandler):
                     "default_outdir_path": str(DEFAULT_OUTDIR),
                     # 默认输入/输出路径的桌面绝对值（设置页占位与「恢复默认」用）
                     "default_desktop": str(DEFAULT_DESKTOP),
+                    # v2.2.5：可调参数的当前生效值 + 合法区间（设置页渲染用；
+                    # 区间只由后端给出，前端不硬编码）
+                    "tuning": tuning.describe(),
                 })
                 return
             if path == "/api/state":
@@ -3530,6 +3572,9 @@ class Handler(BaseHTTPRequestHandler):
             "converter": converter,
             "cwd": os.getcwd(),
             "log_file": str(LOG_FILE),
+            # v2.2.5：可调参数现状（值 + 合法区间 + 环境变量名）。
+            # 设置页据此渲染输入框，**不必在前端硬编码范围**——后端是唯一真源。
+            "tuning": tuning.describe(),
             # v0.4.8：自更新能力现状（能否自动替换运行中的程序文件）
             "update": {
                 "frozen": self_update.is_frozen(),
@@ -3614,6 +3659,18 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(incoming, dict):
                     merged.update(incoming)
                 saved = _save_settings(merged)
+                # v2.2.5：保存后立即把可调参数写进环境变量（本进程内生效，
+                # 无需重启）；启动时则由 _apply_tuning_settings 注入。
+                try:
+                    vals = saved.get("tuning") or {}
+                    if vals:
+                        tuning.apply_overrides(vals, override_env=True)
+                    else:
+                        # v2.2.5：设置段为空 = 「恢复默认」——清掉本进程内的
+                        # 覆盖，让参数真正回到默认值（只清设置文件是不够的）。
+                        tuning.reset_overrides()
+                except Exception as exc:  # noqa: BLE001
+                    _append_log("[WARN] 应用可调参数失败：%r" % (exc,))
                 _append_log("[INFO] 设置已保存：%s" % json.dumps(saved, ensure_ascii=False))
                 self._send_json({"ok": True, "settings": saved,
                                  "settings_file": str(SETTINGS_FILE)})
@@ -5102,6 +5159,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(args_list)
 
     _prepare_runtime()
+    # v2.2.5：把设置页里的可调参数写进环境变量，让 media/tuning.py 读到。
+    # 优先级：环境变量 > 界面设置（用户显式设的环境变量不被界面覆盖）。
+    try:
+        _apply_tuning_settings()
+    except Exception as exc:  # noqa: BLE001 - 参数注入失败不阻断启动
+        _append_log("[WARN] 应用可调参数失败：%r" % (exc,))
     _log_startup_banner()
 
     # 组件 PATH 增强：把组件 bin（ffmpeg / VC++ 补充 DLL）与 venv Scripts

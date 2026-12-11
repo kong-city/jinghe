@@ -132,6 +132,12 @@
     setDefaultIndir: $("setDefaultIndir"),
     btnPickIndir: $("btnPickIndir"),
     btnPickOutdir: $("btnPickOutdir"),
+    setOcrScale: $("setOcrScale"),
+    setOcrLowConf: $("setOcrLowConf"),
+    setOcrTimeout: $("setOcrTimeout"),
+    setTranscribeTimeout: $("setTranscribeTimeout"),
+    setVideoTimeout: $("setVideoTimeout"),
+    setPageParallel: $("setPageParallel"),
     btnSaveSettings: $("btnSaveSettings"),
     btnResetSettings: $("btnResetSettings"),
     settingsStatus: $("settingsStatus"),
@@ -628,6 +634,10 @@
     if (name === "refine") loadArtifacts();
   }
 
+  // v2.2.5：可调参数的当前生效值与合法区间（由 /api/settings 下发）。
+  // 前端只读它渲染区间，不硬编码——后端是唯一真源。
+  var stateTuning = {};
+
   function applySettings(cfg) {
     // 合并而非整体替换：default_outdir_path / default_desktop 是后端下发的绝对路径，
     // 不在 settings 落盘内容里，整体替换会把它抹掉（保存设置后即失效）。
@@ -656,11 +666,39 @@
     if (el.setAutoInstallComponents) el.setAutoInstallComponents.checked = settings.auto_install_components === true;
     if (el.setDefaultOutdir) el.setDefaultOutdir.value = settings.default_outdir || "";
     if (el.setDefaultIndir) el.setDefaultIndir.value = settings.default_indir || "";
+    // v2.2.5：可调参数回填（用户值优先；没有用户值则用后端当前生效值）
+    var tuningVals = settings.tuning || {};
+    if (el.setOcrScale) el.setOcrScale.value = tuningVals.ocr_scale != null ? tuningVals.ocr_scale : (stateTuning.ocr_scale || "");
+    if (el.setOcrLowConf) el.setOcrLowConf.value = tuningVals.ocr_low_conf != null ? tuningVals.ocr_low_conf : (stateTuning.ocr_low_conf || "");
+    if (el.setOcrTimeout) el.setOcrTimeout.value = tuningVals.ocr_timeout != null ? tuningVals.ocr_timeout : (stateTuning.ocr_timeout || "");
+    if (el.setTranscribeTimeout) el.setTranscribeTimeout.value = tuningVals.transcribe_timeout != null ? tuningVals.transcribe_timeout : (stateTuning.transcribe_timeout || "");
+    if (el.setVideoTimeout) el.setVideoTimeout.value = tuningVals.video_timeout != null ? tuningVals.video_timeout : (stateTuning.video_timeout || "");
+    if (el.setPageParallel) {
+      var pp = tuningVals.page_parallel != null ? tuningVals.page_parallel : (stateTuning.page_parallel || "");
+      el.setPageParallel.value = (pp === "1" || pp === "0") ? pp : "";
+    }
   }
 
   function loadSettingsIntoForm() {
     api("/api/settings", undefined, 10000).then(function (r) {
       if (!r || !r.ok) return;
+      // v2.2.5：先记下可调参数现状（值 + 区间），再回填表单
+      if (r.tuning) {
+        stateTuning = {};
+        Object.keys(r.tuning).forEach(function (k) {
+          stateTuning[k] = (r.tuning[k] && r.tuning[k].value !== undefined)
+            ? r.tuning[k].value : r.tuning[k];
+          // v2.2.5：合法区间由**后端下发**（前端不硬编码——后端是唯一真源）
+          var desc = r.tuning[k];
+          if (desc && typeof desc === "object" && desc.min !== undefined) {
+            var box = el["set" + k.charAt(0).toUpperCase() + k.slice(1)];
+            if (box && box.setAttribute) {
+              if (desc.min !== "") box.setAttribute("min", String(desc.min));
+              if (desc.max !== "") box.setAttribute("max", String(desc.max));
+            }
+          }
+        });
+      }
       applySettings(r.settings);
       // 默认输出目录（绝对路径）由后端下发，前端不再自己拼
       if (r.default_outdir_path) settings.default_outdir_path = r.default_outdir_path;
@@ -702,6 +740,28 @@
     });
   }
 
+  // v2.2.5：收集可调参数——**空值或非法值不传该键**（后端会保留原值；
+  // 传 null 会被 normalize 当作非法 → 回退默认，反而覆盖了用户设置）。
+  function _collectTuning() {
+    var out = {};
+    var pairs = [
+      ["ocr_scale", el.setOcrScale], ["ocr_low_conf", el.setOcrLowConf],
+      ["ocr_timeout", el.setOcrTimeout],
+      ["transcribe_timeout", el.setTranscribeTimeout],
+      ["video_timeout", el.setVideoTimeout]
+    ];
+    pairs.forEach(function (p) {
+      if (!p[1]) return;
+      var raw = String(p[1].value || "").trim();
+      if (!raw) return;                       // 空 = 不设置
+      var num = parseFloat(raw);
+      if (isNaN(num)) return;                // 非法 = 不设置
+      out[p[0]] = num;
+    });
+    if (el.setPageParallel) out.page_parallel = el.setPageParallel.value;
+    return out;
+  }
+
   function readSettingsForm() {
     return {
       lang: (el.setLangEn && el.setLangEn.checked) ? "en" : "zh",
@@ -711,7 +771,9 @@
       remember_paths: el.setRememberPaths.checked,
       auto_install_components: !!(el.setAutoInstallComponents && el.setAutoInstallComponents.checked),
       default_outdir: el.setDefaultOutdir.value.trim(),
-      default_indir: el.setDefaultIndir.value.trim()
+      default_indir: el.setDefaultIndir.value.trim(),
+      // v2.2.5：可调参数（空值 = 用默认；越界由后端收敛）
+      tuning: _collectTuning()
     };
   }
 
@@ -2766,7 +2828,7 @@
       if (output && el.revisePreviewMd) {
         api("/api/refine/artifact?path=" + encodeURIComponent(output), undefined, 8000)
           .then(function (r) {
-            el.revisePreviewMd.textContent = (r && r.ok) ? r.text : "（无法读取 md 预览，请打开产物查看）");
+            el.revisePreviewMd.textContent = (r && r.ok) ? r.text : "（无法读取 md 预览，请打开产物查看）";
             // v2.1.11：修订页提纯目录（点击跳到符号标记版 md 的对应行）
             renderRefineToc(r && r.toc, el.reviseToc, el.revisePreviewMd);
           }).catch(function () { el.revisePreviewMd.textContent = "（无法读取 md 预览）"; });
@@ -4456,7 +4518,9 @@
           exit_grace_seconds: 90,
           remember_paths: true,
           default_outdir: desk,
-          default_indir: desk
+          default_indir: desk,
+          // v2.2.5：可调参数一并恢复默认（空段 = 清除进程内覆盖）
+          tuning: {}
         }, "已恢复默认");
       });
     }
