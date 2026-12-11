@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,19 @@ def main() -> int:
             dst_exe.unlink()
         src_exe.rename(dst_exe)
         print("[OK] 对外产物：%s（%d 字节）" % (dst_exe.name, dst_exe.stat().st_size))
+        # v2.2.3：同步到 electron/backend/ —— electron-builder 的 extraResources
+        # 从这里取后端。**必须自动同步**：手工 cp 容易与 npm run dist 抢时序，
+        # 导致 win-unpacked 里留着旧后端（v2.2.3 排查时就被这个坑过一次：
+        # 打包版报「extract.py 退出码 5」，实为 win-unpacked 里是旧后端）。
+        backend_dir = ROOT / "electron" / "backend"
+        try:
+            backend_dir.mkdir(parents=True, exist_ok=True)
+            target = backend_dir / "Jinghe.exe"
+            shutil.copy2(str(dst_exe), str(target))
+            print("[OK] 已同步后端：electron/backend/Jinghe.exe")
+        except Exception as exc:  # noqa: BLE001 - 同步失败不阻断构建
+            print("[WARN] 同步后端失败（请手动复制）：%r" % (exc,),
+                  file=sys.stderr)
     return 0
 
 

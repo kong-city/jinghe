@@ -826,17 +826,91 @@ for _sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
 atexit.register(_terminate_all_jobs_on_exit)
 
 
+# v2.2.3：冻结态自我重入用的改名副本（缓存 + 清理）
+_CLI_COPY_LOCK = threading.Lock()
+_CLI_COPY_CACHE: dict[str, str] = {}
+_CLI_COPIES: set[str] = set()
+
+
 def _child_env() -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     env["PYTHONUTF8"] = "1"
+    # v2.2.3：清掉 PyInstaller onefile 的**父进程复用**变量——
+    # 它们会让子进程跳过解压去复用父进程的 _MEI 目录，windowed 模式下
+    # 这条路径失败（子进程静默退出码 5）。清掉后子进程全新解压，正常工作。
+    for _k in ("_MEIPASS2", "_PYI_PARENT_PROCESS_LEVEL",
+               "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE"):
+        env.pop(_k, None)
     return env
 
 
+def _cli_copy_path() -> Path:
+    """冻结态：准备一份**改名**的 exe 副本用于自我重入（v2.2.3）。
+
+    **为什么不能直接自重入**：PyInstaller 6.x 的 onefile（windowed）父进程
+    在启动时会向子进程传 ``_MEIPASS2`` / ``_PYI_PARENT_PROCESS_LEVEL``，
+    子进程据此**跳过解压、复用父进程的 _MEI 目录**。windowed 模式下这条
+    复用路径会失败：子进程**立即退出码 5、且没有任何输出**——
+    表现为「打包版点开始提取就报『extract.py 退出码 5：』」。
+    实测：同名 exe 失败，**改名**的 exe 正常（bootloader 的归档校验对不上
+    就会重新解压）。
+
+    所以：把主 exe 复制成另一个文件名再执行，并清除那几个环境变量
+    （见 :func:`_child_env`），让子进程走**全新解压**的正常路径。
+    副本按「exe 路径 + 大小 + mtime」缓存，避免每个任务都复制 10MB。
+    """
+    src = Path(sys.executable)
+    try:
+        st = src.stat()
+    except OSError:
+        return src
+    key = "%s|%s|%s" % (src, st.st_size, int(st.st_mtime))
+    with _CLI_COPY_LOCK:
+        cached = _CLI_COPY_CACHE.get(key)
+        if cached and Path(cached).is_file():
+            return Path(cached)
+        try:
+            import hashlib
+            digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+            target = Path(tempfile.gettempdir()) / ("jinghe-cli-%s.exe" % digest)
+            if not target.is_file():
+                tmp = target.with_name(target.name + ".tmp")
+                shutil.copy2(str(src), str(tmp))
+                os.replace(str(tmp), str(target))
+                _CLI_COPIES.add(str(target))
+            _CLI_COPY_CACHE[key] = str(target)
+            return target
+        except Exception:
+            return src
+
+
+def _sweep_cli_copies() -> None:
+    """兜底清理临时副本（正常退出 / atexit）。"""
+    for item in list(_CLI_COPIES):
+        try:
+            os.remove(item)
+        except OSError:
+            pass
+    _CLI_COPIES.clear()
+
+
+atexit.register(_sweep_cli_copies)  # v2.2.3：冻结态自我重入的改名副本
+
+
 def _extract_cmd(extra: list[str]) -> list[str]:
-    """冻结后用 exe 自我重入 --cli（onefile 没有独立解释器）；源码用当前解释器跑 extract.py。"""
+    """冻结后用 exe 自我重入 --cli（onefile 没有独立解释器）；源码用当前解释器跑 extract.py。
+
+    v2.2.3：冻结态改走**改名副本**（见 :func:`_cli_copy_path`）——
+    同名自重入在 onefile+windowed 下会以退出码 5 静默失败，打包版
+    完全无法提取文件；改名 + 清除复用环境变量后子进程全新解压，正常工作。
+    副本不存在时回退旧行为（不至于彻底不可用）。
+    """
     if getattr(sys, "frozen", False):
+        exe = _cli_copy_path()
+        if exe.name.lower().endswith(".exe") and exe.is_file():
+            return [str(exe), "--cli"] + list(extra)
         return [sys.executable, "--cli"] + list(extra)
     cmd = [sys.executable, "-u", str(EXTRACT)]
     if VENDOR_SCRIPT.is_file():
@@ -888,6 +962,10 @@ def capabilities() -> dict:
                 **(dict(creationflags=CREATE_NO_WINDOW) if os.name == "nt" else {}),
             )
             text = (probe.stdout or "") + (probe.stderr or "")
+            if probe.returncode != 0:
+                _append_log("[WARN] 能力探测子进程退出码 %s｜cmd=%r｜输出=%r"
+                            % (probe.returncode, _extract_cmd(["--help"]),
+                               (text or "")[:200]))
             cap["progress"] = "--progress" in text
             if "--version" in text:
                 vp = subprocess.run(
@@ -902,8 +980,10 @@ def capabilities() -> dict:
                 )
                 if vp.returncode == 0 and (vp.stdout or "").strip():
                     cap["version"] = (vp.stdout or "").strip().splitlines()[0].strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            # v2.2.3 诊断：此前 except: pass 把探测失败**静默吞掉**，
+            # 导致「打包后无法提取」这类问题在日志里毫无痕迹。
+            _append_log("[WARN] 能力探测失败：%r" % (exc,))
         _CAP = cap
         return cap
 
