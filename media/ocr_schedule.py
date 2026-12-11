@@ -49,7 +49,7 @@ def page_parallel_allowed(cpu_count: int | None = None) -> bool:
     可用 ``JINGHE_OCR_PAGE_PARALLEL=1/0`` 显式覆盖（高级用户在核数多、
     内存足的环境自行决定）。未设置时按核数门槛判定。
     """
-    # v2.1.12：开关取自 tuning 单一真源（此前旁路直读环境变量，
+    # v2.2.0：开关取自 tuning 单一真源（此前旁路直读环境变量，
     # tuning.page_parallel_flag() 成了死代码——"单一真源"只做到 3/6）
     flag = ""
     try:

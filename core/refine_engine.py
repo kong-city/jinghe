@@ -201,7 +201,7 @@ def render_md(src: Path, points: list[dict], meta: dict) -> tuple[str, str]:
     for p in points:
         lines.append(media_runtime.block_anchor(doc_id, p["block"]))
         lines.append("- %s（来源块 %d）" % (p["text"], p["block"]))
-        # v2.1.12：写出 <sub> 关键词行——提纯目录（knowledge/toc.py）按关键词分组，
+        # v2.2.0：写出 <sub> 关键词行——提纯目录（knowledge/toc.py）按关键词分组，
         #   没有它目录会退化成一个「其它要点」组（等于没有目录）。
         #   LLM 模式的 JSON 契约里没有关键词字段，**不改模型契约**，
         #   而是用 extract_engine 的纯标准库关键词算法就地补算。

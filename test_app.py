@@ -5401,7 +5401,7 @@ class AppContractTest(unittest.TestCase):
         self.assertIn("min-height: 40px", top, "side-top 占位高度应保留")
 
     # ------------------------------------------------------------------ #
-    # 67) 版本号进位规则：每段上限 99（用户 2026-12-08 裁决，覆盖 11-19 的上限 9）
+    # 67) 版本号进位规则：每段上限 9、满 9 进位（用户铁律：遇十进一）
     # ------------------------------------------------------------------ #
     def test_67_version_carry_rule(self):
         import importlib.util
@@ -5409,32 +5409,30 @@ class AppContractTest(unittest.TestCase):
             "bump_version", ROOT / "tools" / "bump_version.py")
         bv = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bv)
-        # v2.1.10 规则更新（用户 2026-12-08 裁决覆盖 11-19 的满 9 进位）：
-        # patch 段持续递增，不因满 9 跳 minor。
-        self.assertEqual(bv.compute("patch", "2.1.9")[0], (2, 1, 10))
+        # 遇十进一（用户铁律）：每段上限 9，满 9 进位归零
+        self.assertEqual(bv.compute("patch", "2.1.9")[0], (2, 2, 0))
         self.assertEqual(bv.compute("patch", "2.1.8")[0], (2, 1, 9))
-        self.assertEqual(bv.compute("patch", "0.7.9")[0], (0, 7, 10))
-        # 满 99 才进位
-        self.assertEqual(bv.compute("patch", "2.1.99")[0], (2, 2, 0))
-        self.assertEqual(bv.compute("minor", "0.9.9")[0], (0, 10, 0))
+        self.assertEqual(bv.compute("patch", "0.7.9")[0], (0, 8, 0))
+        self.assertEqual(bv.compute("patch", "2.9.9")[0], (3, 0, 0))
+        self.assertEqual(bv.compute("minor", "0.9.9")[0], (1, 0, 0))
         self.assertEqual(bv.compute("major", "0.7.9")[0], (1, 0, 0))
-        # 撞号顶升同样按下一段持续递增
+        # 撞号顶升同样遇十进一
         t, _ = bv.ensure_above_remote((2, 1, 9), {"ok": True, "version": "2.1.9"})
-        self.assertEqual(t, (2, 1, 10), "顶升不跳 minor")
+        self.assertEqual(t, (2, 2, 0), "顶升须遇十进一")
         # 契约声明进位规则
         pol = json.loads((ROOT / "version-policy.json").read_text(encoding="utf-8"))
-        # v2.1.10：用户 2026-12-08 最新裁决把上限从 9 提到 99（patch 持续递增）
-        self.assertEqual(pol["digit_rule"]["max_digit"], 99)
-        self.assertIn("2.1.9 --patch--> 2.1.10",
+        # 遇十进一（用户铁律）：每段上限 9，满 9 进位归零
+        self.assertEqual(pol["digit_rule"]["max_digit"], 9)
+        self.assertIn("2.1.9 --patch--> 2.2.0",
                       " ".join(pol["digit_rule"]["examples"]))
-        # 当前版本每段必须 ≤ 99（patch 段可超过 9：2.1.10 合法）
+        # 当前版本每段必须 ≤ 9（遇十进一：绝不允许 2.1.10 这类号）
         import re as _re
         cur = _re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']',
                          (ROOT / "extract.py").read_text(encoding="utf-8"),
                          _re.M).group(1)
         for seg in cur.split("."):
-            self.assertLessEqual(int(seg), 99,
-                                 "版本号每段须 ≤99，当前 %s 违反进位规则" % cur)
+            self.assertLessEqual(int(seg), 9,
+                                 "版本号每段须 ≤9（遇十进一），当前 %s 违反进位规则" % cur)
 
     # ------------------------------------------------------------------ #
     # 68) 产物目录固定到 TEMP，不再建时间戳随机名子目录
@@ -5550,8 +5548,8 @@ class AppContractTest(unittest.TestCase):
         self.assertIsNotNone(m, "版本号格式不合法")
         parts = [int(x) for x in m.group(1).split(".")]
         self.assertEqual(len(parts), 3)
-        self.assertTrue(all(0 <= x <= 99 for x in parts),
-                        "每段须 0-99（用户 2026-12-08 裁决：patch 持续递增）")
+        self.assertTrue(all(0 <= x <= 9 for x in parts),
+                        "每段须 0-9（遇十进一：满 10 进位）")
         self.assertTrue((parts[0], parts[1]) >= (1, 0), "版本不应低于 1.0.x")
         self.assertIn("user_override", policy, "patch 制裁决未写入版本策略")
         self.assertIn("1.0.0 -> 1.0.1", json.dumps(policy, ensure_ascii=False))
@@ -5672,8 +5670,8 @@ class AppContractTest(unittest.TestCase):
         # ② 每次改动必升号 + 本次 1.0.2
         m = re.search(r'^__version__\s*=\s*"(\d+\.\d+\.\d+)"', src, re.M)
         self.assertIsNotNone(m, "版本号格式不合法")
-        self.assertTrue(all(0 <= int(x) <= 99 for x in m.group(1).split(".")),
-                        "每段须 0-99（2026-12-08 裁决覆盖旧上限 9）")
+        self.assertTrue(all(0 <= int(x) <= 9 for x in m.group(1).split(".")),
+                        "每段须 0-9（遇十进一）")
         uo = policy.get("user_override", {})
         self.assertIn("bump_every_change", uo, "每次改动升号规则未写入策略")
         self.assertIn("每次修改代码都必须升号", uo["bump_every_change"])

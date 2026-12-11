@@ -632,7 +632,7 @@ def transcribe(inputs, outdir, *, job=None, refresh: bool = False,
                 detail = res["error"] or error_detail.tail_detail(
                     res["stderr"], limit=300)
                 record["status"] = STATUS_FAILED
-                # v2.1.12：用统一的 with_exit_code 组装（原先该函数是死代码）
+                # v2.2.0：用统一的 with_exit_code 组装（原先该函数是死代码）
                 record["error"] = ("失败：whisper " + error_detail.with_exit_code(
                     res["returncode"], detail, limit=300))
                 results.append(record)

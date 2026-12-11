@@ -4391,7 +4391,7 @@ class Handler(BaseHTTPRequestHandler):
             job = Job(list(inputs), target_dir)
             job.state = "running"
             _AUDIO_JOB = job
-        # v2.1.12：超时取自 tuning 单一真源（v2.1.10 写成 DEFAULT_TIMEOUT
+        # v2.2.0：超时取自 tuning 单一真源（v2.1.10 写成 DEFAULT_TIMEOUT
         # 显式传入 → 模块里的 tuning 分支永不触发，参数外置实际没生效，
         # 且与 link/subs 两条入口口径不一致）。看门狗同源。
         timeout = tuning.transcribe_timeout()
@@ -4484,7 +4484,7 @@ class Handler(BaseHTTPRequestHandler):
             job = Job(list(inputs), target_dir)
             job.state = "running"
             _VIDEO_JOB = job
-        # v2.1.12：同音频路径——超时取自 tuning 单一真源
+        # v2.2.0：同音频路径——超时取自 tuning 单一真源
         timeout = tuning.video_timeout()
         stop = start_job_watchdog(job, timeout + 10.0)
         result: dict = {}
