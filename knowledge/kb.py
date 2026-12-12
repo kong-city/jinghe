@@ -455,13 +455,21 @@ def ingest_dir(kb_dir, product_dir, *, include_ai=False, allowed_roots=None) -> 
     ordered = []
     for p in mds:
         try:
-            n = p.read_text(encoding="utf-8", errors="replace").count("<!-- anchor:")
+            text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
-            n = 0
-        ordered.append((p, n))
-    ordered.sort(key=lambda x: (-x[1], str(x[0])))
+            text = ""
+        n = text.count("<!-- anchor:")
+        # v2.2.7：**清洗过的产物优先入库**——它是同一文档里内容最干净的
+        # 一份（去水印 / 去 CIP 版权页 / 去乱码）。此前只按锚点数排序，
+        # 而 OCR 路径下 `_目录与连贯.md` / `_逐页.md` / `_…_干净.md`
+        # **锚点数完全相同**（都等于页数），排序退化成路径字典序 →
+        # 知识库会吃到**未清洗**的那份。清洗标记写在文件头，稳定可判。
+        cleaned = 1 if "<!-- cleaned:" in text else 0
+        ordered.append((p, n, cleaned))
+    # 清洗优先 → 锚点多优先 → 路径稳定兜底
+    ordered.sort(key=lambda x: (-x[2], -x[1], str(x[0])))
     results = []
-    for m, _n in ordered:
+    for m, _n, _c in ordered:
         r = ingest_md(kb_dir, m, include_ai=include_ai, allowed_roots=allowed_roots)
         results.append(r)
     ok_n = sum(1 for r in results if r.get("ok"))

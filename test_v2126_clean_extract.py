@@ -229,5 +229,46 @@ class TestOcrEta(unittest.TestCase):
         self.assertIn("可调参数", src)
 
 
+class TestDocIdIntegrity(unittest.TestCase):
+    """v2.2.7：派生产物必须带真实 doc_id（否则知识库分裂成多个文档）。"""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "media"))
+        import pdf_paginate
+        self.pp = pdf_paginate
+
+    def test_40_extract_prefers_src_with_docid(self):
+        """source 行在前、src 行(含 doc_id)在后 → 必须取后者。"""
+        text = ("<!-- source: a.pdf | format: .pdf | extracted: 2026-01-01 -->\n"
+                "<!-- src: doc_66cf7a7c18c0 | path: a.pdf | format: .pdf "
+                "| converter: 内置 | extracted: 2026-01-01 | size: 1 "
+                "| sha256: x | anchors: page,block,line -->\n")
+        got = self.pp._extract_source_comment(text)
+        self.assertIn("doc_66cf7a7c18c0", got,
+                      "src 注释丢了 doc_id → 知识库会分裂文档")
+
+    def test_41_fallback_to_source_line(self):
+        """没有 src 行时退回 source 行（不丢头）。"""
+        text = "<!-- source: a.pdf | format: .pdf -->\n"
+        self.assertIn("source:", self.pp._extract_source_comment(text))
+
+    def test_42_rendered_output_has_docid(self):
+        """渲染出的逐页产物必须带 doc_id。"""
+        sample = ("<!-- src: doc_66cf7a7c18c0 | path: x.pdf | format: .pdf "
+                  "| converter: 内置 | extracted: 2026-01-01 | size: 1 "
+                  "| sha256: x | anchors: page,block,line -->\n"
+                  "<!-- anchor: doc_66cf7a7c18c0 | block: 1 | page: 1 "
+                  "| line: 1..5 -->\n正文\n")
+        info = self.pp.blocks_from_existing_anchors(sample)
+        out = self.pp.render_paginated(sample, "x.pdf", info)
+        self.assertIn("doc_66cf7a7c18c0", out)
+
+    def test_43_kb_prefers_cleaned(self):
+        """知识库入库必须优先选**清洗过**的产物（清洗标记优先）。"""
+        src = (ROOT / "knowledge" / "kb.py").read_text(encoding="utf-8")
+        self.assertIn("<!-- cleaned:", src)
+        self.assertIn("(-x[2], -x[1]", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

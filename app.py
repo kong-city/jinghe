@@ -2291,10 +2291,22 @@ def _clean_text_postprocess(job: "Job") -> None:
             is_pdf = ("format: .pdf" in text) or ("<!-- ocr:" in text)
             if "<!--" not in text or not is_pdf:
                 continue
-            header = [ln for ln in text.split("\n") if ln.startswith("<!--")]
-            body = "\n".join(ln for ln in text.split("\n")
-                             if not ln.startswith("<!--"))
+            # v2.2.7：**只有非锚点的注释进文件头**，块级锚点必须**留在原位**
+            # （锚点紧贴它对应的正文，是块切分的前提）。此前把所有 `<!--`
+            # 行都归入 header → 73 个锚点被堆到文件开头、正文全部落到
+            # 最后一个锚点之后 → `parse_md_entries` 只解析出 1 条，
+            # 知识库因此只剩一条碎片条目。
+            _lines = text.split("\n")
+            header = [ln for ln in _lines
+                      if ln.startswith("<!--") and "anchor:" not in ln]
+            body = "\n".join(ln for ln in _lines
+                             if not (ln.startswith("<!--")
+                                     and "anchor:" not in ln))
             cleaned = clean_extract.clean_extracted_text(body)
+            # v2.2.7：写清洗标记——知识库入库时**优先选清洗过的产物**
+            # （同锚点数时靠标记区分，否则会吃到未清洗那份）。
+            if not any("<!-- cleaned:" in h for h in header):
+                header.append("<!-- cleaned: v2.2.7 | 水印/版权页/乱码已剔除 -->")
             if len(cleaned.strip()) < 40:
                 continue
             target = derived / (src.stem + "_干净.md")

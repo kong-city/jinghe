@@ -83,6 +83,14 @@ def _collapse_repeat_lines(lines: list[str], min_run: int = 3) -> list[str]:
     return out
 
 
+# 强 front-matter 标记（书末 CIP 块）：出版信息、书号、定价等
+_FM_STRONG = re.compile(
+    r"美术编辑|分类建议|出版社网址|Original English|Manning Publications|"
+    r"ptpress\.com|315@|http://www\.|1/16|01-2015|59\.00|印张")
+# 一个 front-matter 块最多向后吞多少行（防误伤正文）
+_FM_BLOCK_MAX = 12
+
+
 def _drop_watermark_fragments(lines: list[str]) -> list[str]:
     """删除水印行 + 夹在水印中的竖排单字符碎片。"""
     out: list[str] = []
@@ -135,35 +143,36 @@ def _drop_cid_junk_lines(lines: list[str]) -> list[str]:
 def _drop_front_matter(lines: list[str]) -> list[str]:
     """剔除版权页/CIP 区块（彻底删，不留清单）。
 
-    实测这本书的 CIP 块**不是以标记行开头**：它从「著」开始，
-    中间夹 美术编辑/分类建议/出版社网址/书号/定价。所以策略改为：
-    从**最后一个 CIP 标记**反向吞到上一个空行，再正向吞到下一个
-    正文标题（本书精彩内容/序/第N章）。
+    v2.2.7 重写：此前只用 ``strong`` 正则（美术编辑/出版社网址/定价…），
+    **漏掉了「送您N元优惠码」「图书在版编目（CIP）数据」这类标记**——
+    实测清洗后仍残留 3 处优惠码、1 处在版编目。
+
+    新规则（**标记行 + 其后的连续块**，遇空行或正文标志即停）：
+    1. 行命中任一 front-matter 标记 → 删该行；
+    2. 继续向后删**连续的非空行**（最多 ``_FM_BLOCK_MAX`` 行），
+       遇到空行、正文标志、或另一个标记行时收手——这样既清掉
+       「送您5元优惠码」这种夹在正文里的碎片，又不会一路吞掉正文。
     """
-    # 找最后一个强 CIP 标记（定价/书号/Original English 等）
-    strong = re.compile(
-        r"美术编辑|分类建议|出版社网址|Original English|Manning Publications|"
-        r"ptpress\.com|315@|http://www\.|1/16|01-2015|59\.00|印张")
-    idxs = [i for i, ln in enumerate(lines) if strong.search(ln)]
-    if not idxs:
-        return lines
-    anchor = idxs[0]
-    # **只向后吞到文件尾**：CIP/版权页在书末（试读本尤其如此）。
-    # 绝不向前吞——PDF 提取的空行极少，向前会一路吞到文件头把正文全删。
-    # 向后也只在「后面没有正文标题」时才吞到尾；若后面还有正文，
-    # 只吞这一小段 CIP 标记行本身。
-    later_body = any(_BODY_RESUME.search(ln) for ln in lines[anchor + 1:])
-    if later_body:
-        end = anchor + 1
-        while end < len(lines) and not _BODY_RESUME.search(lines[end]):
-            end += 1
-        return lines[:anchor] + lines[end:]
-    # 后面无正文 → 从 anchor 向前找到 CIP 区块起点（「著」/空行/标题）
-    start = anchor
-    cip_start = re.compile(r"^著$|^［美］.*著|^美术编辑|^分类建议|^王小刚")
-    while start > 0 and not cip_start.search(lines[start]):
-        start -= 1
-    return lines[:start]
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if _FRONT_MATTER_START.search(line) or _FM_STRONG.search(line):
+            i += 1
+            deleted = 0
+            while i < n and deleted < _FM_BLOCK_MAX:
+                t = lines[i]
+                if not t.strip():
+                    break                      # 空行 = 块结束
+                if _BODY_RESUME.search(t):
+                    break                      # 正文标志 = 块结束
+                i += 1
+                deleted += 1
+            continue
+        out.append(line)
+        i += 1
+    return out
 
 
 def _reflow(lines: list[str]) -> list[str]:

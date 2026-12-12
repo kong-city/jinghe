@@ -359,12 +359,25 @@ def _strip_anchor_comments(text: str) -> str:
 
 
 def _extract_source_comment(text: str) -> str:
-    """取产物里的 src 注释头（8 字段来源注释，契约 §1.8 要求）。"""
+    """取产物里的 src 注释头（8 字段来源注释，契约 §1.8 要求）。
+
+    v2.2.7：**优先取含 doc_id 的那行**（``<!-- src: doc_xxx | ... -->``）。
+    产物头里通常有两行——``source:`` 行（文件名/格式/时间，**不含 doc_id**）
+    与 ``src:`` 行（doc_id/path/转换器/sha256…，**含 doc_id**）。此前按顺序取
+    第一行 → 派生产物的 src 注释**丢了 doc_id** → 知识库拿不到 doc_id，
+    退化成用文件名当 doc_id → **同一文档在库里变成两个文档**（实测 73×2=146
+    条），且锚点正则匹配不到、门禁永远无法转正（契约 §1.8 原文警告）。
+    """
+    fallback = ""
     for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith("<!--") and ("source:" in s or "src:" in s):
+        if not (s.startswith("<!--") and ("source:" in s or "src:" in s)):
+            continue
+        if "doc_" in s:
             return s
-    return ""
+        if not fallback:
+            fallback = s
+    return fallback
 
 
 def _doc_id_of(text: str, pdf_path: str | Path | None = None) -> str:
