@@ -2239,9 +2239,13 @@ def _clean_text_postprocess(job: "Job") -> None:
     for src in sorted(md_dir.glob("*.md")):
         try:
             text = src.read_text(encoding="utf-8", errors="replace")
-            if "<!--" not in text or "format: .pdf" not in text:
+            # v2.2.6：识别两种 PDF 来源——阶段 1 文字层产物（src 注释带
+            # ``format: .pdf``）与 OCR 产物（头注释 ``<!-- ocr: ... -->``）。
+            # 此前只认前者，**OCR 路径的产物会漏掉清洗**——而打包版恰恰
+            # 多走 OCR（缺码位多时触发）。
+            is_pdf = ("format: .pdf" in text) or ("<!-- ocr:" in text)
+            if "<!--" not in text or not is_pdf:
                 continue
-            # 只处理 PDF 产物
             header = [ln for ln in text.split("\n") if ln.startswith("<!--")]
             body = "\n".join(ln for ln in text.split("\n")
                              if not ln.startswith("<!--"))

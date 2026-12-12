@@ -48,7 +48,7 @@ from pathlib import Path
 
 # 软件版本（语义化）。注意与 SPEC.md 的「规格版本」（v2.x）区分：
 # 规格版本随文档修订递增，软件版本随功能交付递增，两者不同步。
-__version__ = "2.2.6"
+__version__ = "2.2.7"
 
 # 转换器依赖解析顺序（打包调整，让依赖真正跟着包走）：
 #   1) 随包分发的 vendor/md_convert.py —— 相对本脚本位置解析，整个目录可移动到任意机器
@@ -1537,8 +1537,16 @@ def _pdf_extract(path: Path) -> tuple[bool, str]:
         total_codes = miss_total + len(_PDF_REASONABLE_RE.findall(text))
         ratio = miss_total / total_codes if total_codes else 0.0
         if ratio >= 0.05:
-            print("[WARN] PDF ToUnicode 覆盖不全：缺 %d 个码位（约 %.0f%%），正文可能少量缺字"
-                  % (miss_total, ratio * 100))
+            # v2.2.6：措辞诚实化——比例高时**不是**"少量缺字"，而是
+            # "该 PDF 的文字层无法还原大部分汉字"（实测某书缺 75% 码位，
+            # 需 OCR 补全）。此前统一写"可能少量缺字"会误导用户。
+            if ratio >= 0.30:
+                print("[WARN] PDF ToUnicode 覆盖不全：缺 %d 个码位（约 %.0f%%），"
+                      "该 PDF 文字层无法还原大部分汉字，建议走 OCR 补全"
+                      % (miss_total, ratio * 100))
+            else:
+                print("[WARN] PDF ToUnicode 覆盖不全：缺 %d 个码位（约 %.0f%%），正文可能少量缺字"
+                      % (miss_total, ratio * 100))
     return has_layer, text
 
 

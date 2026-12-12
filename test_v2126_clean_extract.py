@@ -129,6 +129,12 @@ class TestPipeline(unittest.TestCase):
         self.assertIn("_clean_text_postprocess(job)", src)
         self.assertIn("derived", src)
 
+    def test_10b_ocr_products_also_cleaned(self):
+        """**OCR 产物也必须被清洗**——打包版多走 OCR，漏了就白做。"""
+        src = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("<!-- ocr:", src)
+        self.assertIn('"format: .pdf" in text', src)
+
     def test_11_no_manifest_file(self):
         """用户裁决：不要剔除清单——模块里不写清单产物。"""
         src = (ROOT / "media" / "clean_extract.py").read_text(encoding="utf-8")
