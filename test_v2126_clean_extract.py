@@ -129,6 +129,13 @@ class TestPipeline(unittest.TestCase):
         self.assertIn("_clean_text_postprocess(job)", src)
         self.assertIn("derived", src)
 
+    def test_10c_prefers_richest_source(self):
+        """清洗必须选**信息量最大**的来源（OCR 版面产物远全于文字层）。"""
+        src = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("cands", src)
+        self.assertIn("score >", src)
+        self.assertIn("_目录与连贯", src)
+
     def test_10b_ocr_products_also_cleaned(self):
         """**OCR 产物也必须被清洗**——打包版多走 OCR，漏了就白做。"""
         src = (ROOT / "app.py").read_text(encoding="utf-8")

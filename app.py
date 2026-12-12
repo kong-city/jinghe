@@ -2236,7 +2236,26 @@ def _clean_text_postprocess(job: "Job") -> None:
         return
     derived = media_runtime.ensure_derived(outdir)
     done = 0
-    for src in sorted(md_dir.glob("*.md")):
+    # v2.2.7：候选来源要含 **derived/ 的版面产物**（OCR 补全后的正文最全，
+    # 实测 6,663 个中文词 vs 阶段 1 文字层的 190 个）。若只洗阶段 1 产物，
+    # 清洗结果会是个**残缺**的正文——比不洗更误导。
+    # 同一 stem 只保留**信息量最大**的那份（中文词多者胜）。
+    cands: dict[str, Path] = {}
+    for folder in (md_dir, derived):
+        if not folder.is_dir():
+            continue
+        for src in sorted(folder.glob("*.md")):
+            if src.name.endswith("_干净.md") or src.name.endswith("_逐页.md"):
+                continue
+            key = src.stem.replace("_目录与连贯", "").replace("_目录", "")
+            try:
+                txt = src.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            score = len(re.findall(r"[\u4e00-\u9fff]", txt))
+            if key not in cands or score > cands[key][1]:
+                cands[key] = (src, score)
+    for src, _score in [cands[k] for k in sorted(cands)]:
         try:
             text = src.read_text(encoding="utf-8", errors="replace")
             # v2.2.6：识别两种 PDF 来源——阶段 1 文字层产物（src 注释带
