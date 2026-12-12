@@ -2111,7 +2111,13 @@ def _pdf_paginate_postprocess(job: "Job") -> None:
                 if "page:" not in text:
                     skipped += 1
                     continue
-                info = pdf_paginate.paginate_body(_strip_md_anchors(text), pdf)
+                # v2.2.7：**优先用产物自带的块级锚点**（OCR 产物自带
+                # 真实页码）——`paginate_body` 是拿 PDF 文字层去对齐正文，
+                # OCR 正文与文字层不同源必然对不齐（实测报「无法对齐」）。
+                info = pdf_paginate.blocks_from_existing_anchors(text)
+                if not info.get("ok"):
+                    info = pdf_paginate.paginate_body(
+                        _strip_md_anchors(text), pdf)
                 if not info["ok"]:
                     skipped += 1
                     job.add("log", "页码定位跳过：%s（%s）"

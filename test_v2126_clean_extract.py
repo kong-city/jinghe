@@ -149,5 +149,52 @@ class TestPipeline(unittest.TestCase):
             self.assertNotIn(bad, src)
 
 
+class TestAnchorPagination(unittest.TestCase):
+    """v2.2.7：OCR 路径的页码定位（用产物自带锚点，不再从 PDF 反推）。"""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "media"))
+        import pdf_paginate
+        self.pp = pdf_paginate
+
+    SAMPLE = (
+        "<!-- src: doc_66cf7a7c18c0 | path: x.pdf | format: .pdf "
+        "| converter: 内置零依赖解析 | extracted: 2026-01-01 | size: 10 "
+        "| sha256: x | anchors: page,block,line -->\n"
+        "<!-- anchor: doc_66cf7a7c18c0 | block: 1 | page: 1 | line: 1..10 -->\n"
+        "第一页正文\n第二行\n"
+        "<!-- anchor: doc_66cf7a7c18c0 | block: 2 | page: 2 | line: 11..20 -->\n"
+        "第二页正文\n")
+
+    def test_21_blocks_from_anchors(self):
+        """从自带锚点还原逐页切块。"""
+        r = self.pp.blocks_from_existing_anchors(self.SAMPLE)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["pages"], 2)
+        self.assertIn("第一页正文", r["blocks"][0]["text"])
+        self.assertIn("第二页正文", r["blocks"][1]["text"])
+
+    def test_22_render_no_duplicate(self):
+        """渲染的逐页产物不得重复全文。"""
+        info = self.pp.blocks_from_existing_anchors(self.SAMPLE)
+        out = self.pp.render_paginated(self.SAMPLE, "x.pdf", info)
+        self.assertEqual(out.count("第一页正文"), 1)
+        self.assertIn("page: 1", out)
+        self.assertIn("page: 2", out)
+
+    def test_23_no_anchors_returns_not_ok(self):
+        """无锚点 → ok=False（绝不编造页码）。"""
+        r = self.pp.blocks_from_existing_anchors("普通正文，没有锚点")
+        self.assertFalse(r["ok"])
+
+    def test_24_app_prefers_own_anchors(self):
+        """app.py 必须优先用自带锚点，再回退 PDF 反推。"""
+        src = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("blocks_from_existing_anchors", src)
+        i = src.index("blocks_from_existing_anchors(text)")
+        j = src.index("paginate_body(", i)
+        self.assertLess(i, j, "必须优先用自带锚点")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

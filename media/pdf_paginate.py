@@ -236,6 +236,72 @@ def _line_index(text: str):
     return to_line
 
 
+_ANCHOR_COMMENT_RE = re.compile(
+    r"<!--\s*anchor:\s*(doc_[0-9a-f]{12,16})\s*\|(.*?)-->", re.I | re.S)
+_PAGE_IN_ANCHOR_RE = re.compile(r"page:\s*(\d+)", re.I)
+
+
+def blocks_from_existing_anchors(text: str) -> dict:
+    """从产物**自带的块级锚点**还原逐页切块（v2.2.7）。
+
+    OCR 产物（`media/pdf_ocr.py` 的 `_anchored_body`）本身就按 worker 的
+    ``page_blocks`` 插入了**真实页码**锚点；而 `paginate_body` 是拿
+    **PDF 文字层**去对齐正文——OCR 正文与文字层不同源，必然对不齐
+    （实测报「页文本与产物正文无法对齐」）。
+
+    本函数直接读产物自己的锚点：更快（不用再解析 PDF 页树），且拿到
+    的是 **OCR 认定的真实页码**——比从 PDF 反推更准。
+    锚点缺失或没有 page 键 → ok=False（调用方跳过，**绝不编造页码**）。
+
+    实现：锚点注释行本身就是块分隔符——按行扫，锚点行记为新块起点，
+    块内容 = 锚点行之后到下一个锚点行之前的正文。
+    """
+    lines = (text or "").splitlines()
+    doc_id = ""
+    blocks: list[dict] = []
+    cur_page: int | None = None
+    cur_start_line = 0
+    for idx, raw in enumerate(lines):
+        s = raw.strip()
+        if s.startswith("<!--") and "anchor:" in s:
+            m = _ANCHOR_COMMENT_RE.match(s)
+            if not m:
+                continue
+            pm = _PAGE_IN_ANCHOR_RE.search(m.group(2))
+            if not pm:
+                continue
+            doc_id = m.group(1)
+            page = int(pm.group(1))
+            if cur_page is not None:
+                blocks.append({"page": cur_page,
+                               "line_start": cur_start_line,
+                               "line_end": idx - 1,
+                               "_from": cur_start_line, "_to": idx})
+            cur_page = page
+            cur_start_line = idx + 1
+    if cur_page is not None:
+        blocks.append({"page": cur_page, "line_start": cur_start_line,
+                       "line_end": len(lines) - 1,
+                       "_from": cur_start_line, "_to": len(lines)})
+    if not blocks:
+        return {"ok": False, "blocks": [], "pages": 0,
+                "reason": "产物无带页码的块级锚点"}
+    # 块内容 = 锚点行之后、到下一个锚点行之前的**正文行**（锚点行本身剔除）。
+    # 直接按行取，不用字符偏移——去锚点后的偏移与原文本行号并不同源，
+    # 换算极易错位（实测取到空串）。
+    for blk in blocks:
+        a = blk.pop("_from"); b = blk.pop("_to")
+        seg_lines = [ln for ln in lines[a:b] if ln.strip()
+                     and not (ln.strip().startswith("<!--")
+                              and "anchor:" in ln)]
+        blk["text"] = "\n".join(seg_lines)
+        blk["start"] = blk.get("start", 0)
+        blk["end"] = blk.get("end", 0)
+    return {"ok": True, "blocks": blocks,
+            "pages": len({b["page"] for b in blocks}),
+            "doc_id": doc_id, "reason": ""}
+
+
 def render_paginated(src_text: str, pdf_path: str | Path,
                      info: dict | None = None) -> str:
     """渲染「按真实页码重建块」的产物文本。
@@ -258,17 +324,25 @@ def render_paginated(src_text: str, pdf_path: str | Path,
         lines.append("")
     cursor = 0
     for i, blk in enumerate(info["blocks"], 1):
-        seg = body[blk["start"]:blk["end"]]
-        if blk["start"] > cursor:
-            lines.append(body[cursor:blk["start"]])
+        # v2.2.7：块内容优先用 blk["text"]（自带锚点路径已按行取好）；
+        # 没有才回退字符切片（paginate_body 路径）。
+        if blk.get("text") is not None:
+            # 自带锚点路径：块内容已是最终文本，**不参与 cursor 补段**
+            # （否则会把全文再追加一次）。
+            seg = blk["text"]
+        else:
+            seg = body[blk["start"]:blk["end"]]
+            if blk["start"] > cursor:
+                lines.append(body[cursor:blk["start"]])
+            cursor = blk["end"]
         lines.append(media_runtime.block_anchor(
             _doc_id_of(src_text, pdf_path), i, page=blk["page"],
             line="%d..%d" % (blk.get("line_start", 1),
                              max(blk.get("line_end", 1),
                                  blk.get("line_start", 1)))))
         lines.append(seg.rstrip("\n"))
-        cursor = blk["end"]
-    if cursor < len(body):
+    if cursor < len(body) and not any(b.get("text") is not None
+                                      for b in info["blocks"]):
         lines.append(body[cursor:])
     return "\n".join(lines).strip() + "\n"
 
@@ -288,7 +362,7 @@ def _extract_source_comment(text: str) -> str:
     """取产物里的 src 注释头（8 字段来源注释，契约 §1.8 要求）。"""
     for line in (text or "").splitlines():
         s = line.strip()
-        if s.startswith("<!--") and "source:" in s:
+        if s.startswith("<!--") and ("source:" in s or "src:" in s):
             return s
     return ""
 
