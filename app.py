@@ -1900,6 +1900,26 @@ def _ocr_parallel_limit(paths: list[str]) -> int:
     return max(1, min(cores, 4, len(paths)))
 
 
+def _ocr_eta_minutes(pages: int, page_workers: int = 1) -> str:
+    """估算 OCR 耗时（分钟），给用户一个可预期的量级。
+
+    v2.2.7：实测基准（4 逻辑核 / rapidocr-onnxruntime）约 10～25 秒/页
+    ——区间很宽，受磁盘、内存压力与页面复杂度影响。取这个区间并按页级
+    并发折算，给出「约 X～Y 分钟」这种带量级的表述，避免用户看到
+    「正在 OCR」却不知道要等多久（观感就是「点了没反应」）。
+    """
+    try:
+        n = max(1, int(pages))
+        w = max(1, int(page_workers or 1))
+    except (TypeError, ValueError):
+        return "若干分钟"
+    lo = n * 10.0 / w / 60.0
+    hi = n * 25.0 / w / 60.0
+    if lo < 1:
+        return "不到 1 分钟"
+    return "约 %d～%d 分钟" % (max(1, int(lo)), max(1, int(hi) + 1))
+
+
 def _ocr_page_hint(pdfs: list[str]) -> int:
     """估算待 OCR 文件的页数（用于决定页级并发是否划算）。
 
@@ -2459,6 +2479,19 @@ def _run_job_inner(job: Job, enc_dir: Path) -> None:
                         page_hint = _ocr_page_hint(pdfs)
                         plan = ocr_schedule.plan_parallel(
                             file_count=len(pdfs), page_count=page_hint)
+                        # v2.2.7：OCR 开工前**先告知预计耗时**——此前只有
+                        # 「完成：N 个 · 并发 M 路」，用户看到「正在 OCR」却
+                        # 不知道要等多久（实测 73 页约 30 分钟），观感就是
+                        # 「点了没反应」。这里给出量级 + 可用的加速手段。
+                        if page_hint:
+                            job.add("log",
+                                    "OCR 开始：约 %d 页，预计 %s。慢是正常的"
+                                    "（逐页识别；页级并发在少核机器反而更慢，"
+                                    "已自动关闭）。想更快可在「设置 → 可调参数」"
+                                    "调低 OCR 渲染倍率（默认 1.5，降到 1.2 约快 20%%）"
+                                    % (page_hint, _ocr_eta_minutes(
+                                        page_hint, plan.get("page_workers", 1))),
+                                    raw="")
                         limit = plan["file_workers"]
                         _OCR_JOBS.jobs = plan["page_workers"]
                         tasks = [(src, Path(src).name in degraded) for src in pdfs]

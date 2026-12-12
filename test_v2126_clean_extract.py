@@ -196,5 +196,38 @@ class TestAnchorPagination(unittest.TestCase):
         self.assertLess(i, j, "必须优先用自带锚点")
 
 
+class TestOcrEta(unittest.TestCase):
+    """v2.2.7：OCR 开工前必须告知预计耗时（否则用户以为「点了没反应」）。"""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("apx_eta", str(ROOT / "app.py"))
+        self.app = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.app)
+
+    def test_30_eta_scale(self):
+        """页数越多估时越长；并发越高估时越短。"""
+        one = self.app._ocr_eta_minutes(73, 1)
+        many = self.app._ocr_eta_minutes(200, 1)
+        par = self.app._ocr_eta_minutes(73, 4)
+        self.assertIn("分钟", one)
+        self.assertNotEqual(one, many)
+        self.assertNotEqual(one, par)
+
+    def test_31_eta_matches_measured(self):
+        """实测 73 页约 30 分钟 → 估算区间必须覆盖它。"""
+        est = self.app._ocr_eta_minutes(73, 1)
+        nums = [int(x) for x in est.replace("分钟", "").replace("约", "").split("～")]
+        self.assertLessEqual(nums[0], 30)
+        self.assertGreaterEqual(nums[1], 30)
+
+    def test_32_startup_log_present(self):
+        """OCR 开工前必须打耗时提示，并给出加速手段。"""
+        src = (ROOT / "app.py").read_text(encoding="utf-8")
+        self.assertIn("OCR 开始：约 %d 页，预计", src)
+        self.assertIn("_ocr_eta_minutes(", src)
+        self.assertIn("可调参数", src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
